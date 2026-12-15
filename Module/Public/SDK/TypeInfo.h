@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include <string>
+#include <cstddef>
 
 namespace Kyber
 {
@@ -1825,16 +1826,29 @@ public:
     char _0x004D[3]; //0x004D
 };
 
+// Verified against the supported BF2 build's native MaterialDecl FieldInfo.
+struct MaterialDecl
+{
+    uint32_t Packed; // 0x0000
+};
+
 class OBBCollisionEntityData : public SpatialEntityData
 {
 public:
     Vec3 HalfExtents;                   // 0x0060
     FBArray<PhysicsBodyData*> PhysicsBodies; // 0x0070
     RigidBodyCollisionLayer CollisionLayer; //0x0078
-    // MaterialDecl Material; //0x007C
+    MaterialDecl Material; //0x007C
     bool Enabled;     // 0x0080
     char _0x0081[15]; // 0x0081
 };
+
+// These positions come from native FieldInfo on BF2 head 489592. Omitting
+// Material would silently write Enabled into the material's packed value.
+static_assert(sizeof(MaterialDecl) == 4);
+static_assert(offsetof(OBBCollisionEntityData, Material) == 0x7C);
+static_assert(offsetof(OBBCollisionEntityData, Enabled) == 0x80);
+static_assert(sizeof(OBBCollisionEntityData) == 0x90);
 
 class AlternateSpawnEntityData : public SpatialEntityData
 {

@@ -5,6 +5,7 @@
 #include <Base/Log.h>
 #include <Core/Program.h>
 #include <Core/Server.h>
+#include <Utilities/PlatformUtils.h>
 
 #include <nlohmann/json.hpp>
 #include <winsock.h>
@@ -93,7 +94,39 @@ static uint16_t GetServerPort()
     return LanDiscoveryProtocol::DefaultServerPort;
 }
 
-static nlohmann::json BuildLanServerResponse(const Server& server, const std::string& advertisedAddress)
+static nlohmann::json BuildModSyncResponse(const std::string& advertisedAddress)
+{
+    const bool enabled = PlatformUtils::GetEnv("KYBER_MOD_SYNC_ENABLED", "0") == "1";
+    if (!enabled)
+    {
+        return {
+            { "enabled", false },
+        };
+    }
+
+    const std::string port = PlatformUtils::GetEnv("KYBER_MOD_SYNC_PORT", "26212");
+    std::string baseUrl = PlatformUtils::GetEnv("KYBER_MOD_SYNC_PUBLIC_BASE_URL", "");
+    if (baseUrl.empty() && !advertisedAddress.empty())
+    {
+        baseUrl = "http://" + advertisedAddress + ":" + port;
+    }
+
+    if (!baseUrl.empty() && baseUrl.back() == '/')
+    {
+        baseUrl.pop_back();
+    }
+
+    return {
+        { "enabled", true },
+        { "port", port },
+        { "baseUrl", baseUrl },
+        { "manifestUrl", baseUrl.empty() ? "" : baseUrl + "/manifest.json" },
+        { "manifestSha256", PlatformUtils::GetEnv("KYBER_MOD_SYNC_MANIFEST_SHA256", "") },
+    };
+}
+
+static nlohmann::json BuildLanServerResponse(
+    const Server& server, const std::string& advertisedAddress, const std::string& probeNonce)
 {
     const ServerCreationInfo* creationInfo = server.m_creationInfo ? &server.m_creationInfo.value() : nullptr;
 
@@ -138,7 +171,13 @@ static nlohmann::json BuildLanServerResponse(const Server& server, const std::st
         { "authMode", authMode },
         { "serverId", onlineMode ? server.m_serverId : "" },
         { "mods", mods },
+        { "modSync", BuildModSyncResponse(advertisedAddress) },
     };
+
+    if (!probeNonce.empty())
+    {
+        response["probeNonce"] = probeNonce;
+    }
 
     return response;
 }
@@ -175,11 +214,23 @@ bool LanDiscoveryService::Start()
     address.sin_addr.s_addr = htonl(INADDR_ANY);
     address.sin_port = htons(LanDiscoveryProtocol::DiscoveryPort);
 
-    u_long nonBlocking = 1;
-    ioctlsocket(socketHandle, FIONBIO, &nonBlocking);
+    int exclusive = 1;
+    if (setsockopt(socketHandle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+            reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR)
+    {
+        KYBER_LOG(Warning,
+            "LAN_STAGE[discovery.module.start.failed] reason=exclusive_address error=" << WSAGetLastError());
+        closesocket(socketHandle);
+        return false;
+    }
 
-    int reuse = 1;
-    setsockopt(socketHandle, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    u_long nonBlocking = 1;
+    if (ioctlsocket(socketHandle, FIONBIO, &nonBlocking) == SOCKET_ERROR)
+    {
+        KYBER_LOG(Warning, "LAN_STAGE[discovery.module.start.failed] reason=nonblocking error=" << WSAGetLastError());
+        closesocket(socketHandle);
+        return false;
+    }
 
     if (bind(socketHandle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR)
     {
@@ -241,8 +292,30 @@ void LanDiscoveryService::Poll(const Server& server)
             break;
         }
 
-        std::string request(buffer, buffer + received);
-        if (request != LanDiscoveryProtocol::DiscoveryRequest)
+        const std::string request(buffer, buffer + received);
+        const std::string requestPrefix = std::string(LanDiscoveryProtocol::DiscoveryRequest) + ":";
+        std::string probeNonce;
+        if (request == LanDiscoveryProtocol::DiscoveryRequest)
+        {
+            // Legacy discovery remains available for servers without Mod sync.
+        }
+        else if (request.compare(0, requestPrefix.size(), requestPrefix) == 0)
+        {
+            probeNonce = request.substr(requestPrefix.size());
+            bool validNonce = probeNonce.size() >= 16 && probeNonce.size() <= 64;
+            for (const char character : probeNonce)
+            {
+                validNonce = validNonce && ((character >= 'a' && character <= 'z') ||
+                    (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9') ||
+                    character == '-' || character == '_');
+            }
+            if (!validNonce)
+            {
+                KYBER_LOG(Debug, "LAN_STAGE[discovery.module.request.ignored] reason=invalid_nonce");
+                continue;
+            }
+        }
+        else
         {
             KYBER_LOG(Debug, "LAN_STAGE[discovery.module.request.ignored] reason=payload_mismatch bytes=" << received);
             continue;
@@ -256,8 +329,9 @@ void LanDiscoveryService::Poll(const Server& server)
         if (advertisedAddress.empty())
         {
             KYBER_LOG(
-                Info, "[LAN] Discovery request from " << requesterAddress << ", falling back to packet source address for connection");
-            KYBER_LOG(Info, "LAN_STAGE[discovery.module.advertise_address] mode=fallback packetSource=" << requesterAddress);
+                Info, "[LAN] Discovery request from " << requesterAddress
+                                                       << ", leaving address empty so the client uses the response source");
+            KYBER_LOG(Info, "LAN_STAGE[discovery.module.advertise_address] mode=response_source");
         }
         else
         {
@@ -267,7 +341,14 @@ void LanDiscoveryService::Poll(const Server& server)
                 "LAN_STAGE[discovery.module.advertise_address] mode=resolved address=" << advertisedAddress << " port=" << GetServerPort());
         }
 
-        const std::string response = BuildLanServerResponse(server, advertisedAddress).dump();
+        const std::string response = BuildLanServerResponse(server, advertisedAddress, probeNonce).dump();
+        if (response.size() > 60000)
+        {
+            KYBER_LOG(Warning, "LAN_STAGE[discovery.module.response.failed] requester=" << requesterAddress
+                                                                                         << " reason=payload_too_large bytes="
+                                                                                         << response.size());
+            continue;
+        }
         const int sent = sendto(socketHandle, response.c_str(), static_cast<int>(response.size()), 0,
             reinterpret_cast<const sockaddr*>(&remoteAddress), remoteAddressLength);
         if (sent == SOCKET_ERROR)

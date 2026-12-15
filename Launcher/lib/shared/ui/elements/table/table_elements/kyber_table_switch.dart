@@ -23,50 +23,56 @@ class KyberTableSwitch extends StatefulWidget {
 }
 
 class _KyberTableSwitchState extends State<KyberTableSwitch> {
-  late bool isActive;
-
-  @override
-  void initState() {
-    isActive = widget.value ?? false;
-    super.initState();
-  }
+  bool focused = false;
 
   bool get disabled => widget.onChanged == null;
 
-  @override
-  void didChangeDependencies() {
-    setState(() {});
-    super.didChangeDependencies();
-  }
-
-  void onClick() => widget.onChanged!(!widget.value!);
+  void onClick() => widget.onChanged?.call(!(widget.value ?? false));
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 34,
-      child: Row(
-        children: [
-          Expanded(
-            child: buildItem(
-              widget.disabledText ?? 'OFF',
-              widget.value == false,
-              false,
-            ),
+    return Semantics(
+      enabled: !disabled,
+      toggled: widget.value ?? false,
+      onTap: disabled ? null : onClick,
+      child: FocusableActionDetector(
+        enabled: !disabled,
+        onShowFocusHighlight: (value) => setState(() => focused = value),
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              onClick();
+              return null;
+            },
           ),
-          Expanded(
-            child: buildItem(
-              widget.enabledText ?? 'ON',
-              widget.value == true,
-              true,
-            ),
+        },
+        child: SizedBox(
+          height: 34,
+          child: Row(
+            children: [
+              Expanded(
+                child: buildItem(
+                  widget.disabledText ?? 'OFF',
+                  widget.value == false,
+                  false,
+                ),
+              ),
+              Expanded(
+                child: buildItem(
+                  widget.enabledText ?? 'ON',
+                  widget.value == true,
+                  true,
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
   Widget buildItem(String text, bool enabled, bool nextValue) {
+    final highlighted = widget.hover || focused;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: disabled ? null : () => widget.onChanged?.call(nextValue),
@@ -76,15 +82,15 @@ class _KyberTableSwitchState extends State<KyberTableSwitch> {
           duration: Duration(milliseconds: enabled ? 100 : 20),
           decoration: BoxDecoration(
             color: enabled
-                ? widget.hover && !disabled
+                ? highlighted && !disabled
                       ? kActiveColor
-                      : kWhiteColor.withOpacity(disabled ? .7 : 1)
+                      : kWhiteColor.withValues(alpha: disabled ? .7 : 1)
                 : null,
             borderRadius: BorderRadius.circular(2),
-            boxShadow: enabled && widget.hover && !disabled
+            boxShadow: enabled && highlighted && !disabled
                 ? [
                     BoxShadow(
-                      color: kActiveColor.withOpacity(.8),
+                      color: kActiveColor.withValues(alpha: .8),
                       blurRadius: 14,
                       spreadRadius: 1,
                     ),
@@ -97,19 +103,19 @@ class _KyberTableSwitchState extends State<KyberTableSwitch> {
               style: FluentTheme.of(context).typography.body!.copyWith(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
-                shadows: widget.hover && !disabled && !enabled
+                shadows: highlighted && !disabled && !enabled
                     ? [
                         Shadow(
-                          color: kActiveColor.withOpacity(.8),
+                          color: kActiveColor.withValues(alpha: .8),
                           blurRadius: 8,
                         ),
                       ]
                     : null,
                 color: enabled
-                    ? widget.hover && !disabled
+                    ? highlighted && !disabled
                           ? Colors.black.mix(kActiveColor, 35)
                           : Colors.black
-                    : widget.hover
+                    : highlighted
                     ? kActiveColor
                     : null,
               ),

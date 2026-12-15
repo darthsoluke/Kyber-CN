@@ -17,6 +17,7 @@ class ServerJoinConfirmationService {
   static const _pollInterval = Duration(seconds: 1);
   static const _rpcTimeout = Duration(seconds: 2);
   static const _interfaceTimeout = Duration(seconds: 45);
+  static const _dedicatedReadyTimeout = Duration(seconds: 150);
   static const _joinTimeout = Duration(seconds: 150);
 
   void resetJoinSignal() {
@@ -79,7 +80,12 @@ class ServerJoinConfirmationService {
           'Check the target address, UDP port, firewall/NAT, server password, '
           'required mods, and the KYBER module log.',
       action: () async {
-        if (statusCubit.joined) {
+        final state = await instance.clientService.commonClient
+            .getInfo(Empty())
+            .timeout(_rpcTimeout);
+        if (statusCubit.joined &&
+            state.hasClient() &&
+            state.client.serverId == request.id) {
           onProgress?.call('maxima.progress.joinConfirmed');
           _logger.info(
             'LAN_STAGE[join.confirm.joined] id=${request.id} '
@@ -88,9 +94,6 @@ class ServerJoinConfirmationService {
           return true;
         }
 
-        final state = await instance.clientService.commonClient
-            .getInfo(Empty())
-            .timeout(_rpcTimeout);
         if (state.hasClient() && !observedClientState) {
           observedClientState = true;
           onProgress?.call('maxima.progress.joinConnectionObserved');
@@ -106,6 +109,50 @@ class ServerJoinConfirmationService {
     _logger.info(
       'DIRECT_STAGE[join.confirm.join.wait.done] '
       'pid=${instance.pid} id=${request.id}',
+    );
+  }
+
+  Future<void> waitForDedicatedServerReady(
+    MaximaGameInstance instance, {
+    required int expectedPort,
+    Duration timeout = _dedicatedReadyTimeout,
+    void Function(String messageKey)? onProgress,
+  }) async {
+    _logger.info(
+      'DIRECT_STAGE[dedicated.confirm.ready.wait.start] '
+      'pid=${instance.pid} expectedPort=$expectedPort '
+      'timeout=${timeout.inSeconds}s',
+    );
+    onProgress?.call('maxima.progress.waitDedicatedReady');
+    await _pollUntil(
+      timeout: timeout,
+      timeoutMessage:
+          'Timed out waiting for the BFII dedicated server to load its map '
+          'and open the requested UDP port.',
+      action: () async {
+        final state = await instance.clientService.commonClient
+            .getInfo(Empty())
+            .timeout(_rpcTimeout);
+        if (!state.hasServer() || !state.server.hasLevelSetup()) {
+          return false;
+        }
+        if (expectedPort > 0 &&
+            state.server.hasPort() &&
+            state.server.port != expectedPort) {
+          throw StateError(
+            'BFII dedicated server reported UDP port ${state.server.port}, '
+            'but port $expectedPort was requested.',
+          );
+        }
+
+        _logger.info(
+          'DIRECT_STAGE[dedicated.confirm.ready] '
+          'pid=${instance.pid} port=${state.server.port} '
+          'map=${state.server.levelSetup.map} '
+          'mode=${state.server.levelSetup.mode}',
+        );
+        return true;
+      },
     );
   }
 

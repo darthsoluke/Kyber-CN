@@ -1,3 +1,5 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
+import 'package:kyber/diagnostics.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:form_builder_validators/form_builder_validators.dart';
@@ -40,112 +42,168 @@ class SettingsBoxHeader extends StatefulWidget {
 }
 
 class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
+  late final ExternalDedicatedHostService _dedicatedHostService;
   bool _starting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _dedicatedHostService = sl.get<ExternalDedicatedHostService>();
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    return Padding(
-      padding: const EdgeInsets.all(10).copyWith(left: 10, top: 20, right: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          BlocBuilder<ModerationCubit, ModerationServerState>(
-            builder: (context, state) {
-              return FractionallySizedBox(
-                widthFactor: 0.8,
-                child: KyberFormInputField(
-                  name: 'serverName',
-                  initialValue: state.selected ? state.server?.name : null,
-                  disabled: state.localControl,
-                  validator: FormBuilderValidators.compose([
-                    FormBuilderValidators.required(),
-                    FormBuilderValidators.minLength(3),
-                    FormBuilderValidators.maxLength(25),
-                  ]),
-                  placeholder: l10n.text('host.serverNamePlaceholder'),
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 10),
-          if (widget.lanOnly) ...[
-            Text(
-              l10n.text('host.lanDedicatedHint'),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: FluentTheme.of(context).typography.caption?.copyWith(
-                color: Colors.white.withValues(alpha: .78),
-                height: 1.22,
-              ),
+    return AnimatedBuilder(
+      animation: _dedicatedHostService,
+      builder: (context, _) => Padding(
+        padding: const EdgeInsets.all(
+          10,
+        ).copyWith(left: 10, top: 20, right: 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            BlocBuilder<ModerationCubit, ModerationServerState>(
+              builder: (context, state) {
+                return FractionallySizedBox(
+                  widthFactor: 0.8,
+                  child: KyberFormInputField(
+                    name: 'serverName',
+                    initialValue: state.selected ? state.server?.name : null,
+                    disabled: state.localControl,
+                    validator: FormBuilderValidators.compose([
+                      FormBuilderValidators.required(),
+                      FormBuilderValidators.minLength(3),
+                      FormBuilderValidators.maxLength(25),
+                    ]),
+                    placeholder: l10n.text('host.serverNamePlaceholder'),
+                  ),
+                );
+              },
             ),
-            const SizedBox(height: 12),
-          ] else
-            const SizedBox(height: 30),
-          Row(
-            children: [
-              Expanded(
-                child: BlocBuilder<ModerationCubit, ModerationServerState>(
-                  builder: (context, state) {
-                    return Align(
-                      alignment: Alignment.centerLeft,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (state.localControl)
-                              _LocalControlStatusChip(
-                                text: l10n.text('host.localControl.connected'),
-                              )
-                            else
-                              KyberButton(
-                                text: _buttonText(context, state),
-                                onPressed: _starting
-                                    ? null
-                                    : () => _openStartDialog(context, state),
-                              ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
+            const SizedBox(height: 10),
+            if (widget.lanOnly) ...[
+              Text(
+                l10n.text('host.lanDedicatedHint'),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: FluentTheme.of(context).typography.caption?.copyWith(
+                  color: Colors.white.withValues(alpha: .78),
+                  height: 1.22,
                 ),
               ),
-              const SizedBox(width: 12),
-              BlocBuilder<ModerationCubit, ModerationServerState>(
-                builder: (context, state) {
-                  if (state.localControl) {
-                    return _ControlPanelLabel(
-                      text: l10n.text('host.dedicatedControl.controlPanel'),
+              const SizedBox(height: 12),
+            ] else
+              const SizedBox(height: 30),
+            BlocBuilder<ModerationCubit, ModerationServerState>(
+              builder: (context, state) => LayoutBuilder(
+                builder: (context, constraints) {
+                  final primary = _buildPrimaryAction(context, state);
+                  final secondary = _buildSecondaryAction(context, state);
+                  if (widget.lanOnly) return primary;
+                  if (constraints.maxWidth < 380) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: primary,
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(height: 35, child: secondary),
+                      ],
                     );
                   }
 
-                  return SizedBox(
-                    height: 35,
-                    width: widget.lanOnly ? 180 : 220,
-                    child: KyberTabBar(
-                      tabs: [
-                        Text(l10n.text('common.settings')),
-                        Text(l10n.text('common.info')),
-                      ],
-                      onChanged: widget.onPageChanged,
-                      selectedIndex: widget.selectedPage,
-                    ),
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: primary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      secondary,
+                    ],
                   );
                 },
               ),
-            ],
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  String _buttonText(BuildContext context, ModerationServerState state) {
+  Widget _buildPrimaryAction(
+    BuildContext context,
+    ModerationServerState state,
+  ) {
     final l10n = context.l10n;
-    if (_starting) {
+    final status = _dedicatedHostService.state.status;
+    if (state.localControl) {
+      return _LocalControlStatusChip(
+        text: l10n.text('host.localControl.connected'),
+      );
+    }
+    if (status == ExternalDedicatedHostStatus.running) {
+      return _LocalControlStatusChip(
+        text: l10n.text('host.localControl.connecting'),
+        color: Colors.orange,
+      );
+    }
+    if (status == ExternalDedicatedHostStatus.stopping) {
+      return _LocalControlStatusChip(
+        text: l10n.text('host.stoppingServer'),
+        color: Colors.orange,
+      );
+    }
+
+    return KyberButton(
+      text: _buttonText(context, state, status),
+      onPressed: _starting || status == ExternalDedicatedHostStatus.starting
+          ? null
+          : () => _openStartDialog(context, state),
+    );
+  }
+
+  Widget _buildSecondaryAction(
+    BuildContext context,
+    ModerationServerState state,
+  ) {
+    final l10n = context.l10n;
+    if (state.localControl) {
+      return _ControlPanelLabel(
+        text: l10n.text('host.dedicatedControl.controlPanel'),
+      );
+    }
+
+    return SizedBox(
+      height: 35,
+      width: widget.lanOnly ? 180 : 220,
+      child: KyberTabBar(
+        tabs: [
+          Text(l10n.text('common.settings')),
+          Text(l10n.text('common.info')),
+        ],
+        onChanged: widget.onPageChanged,
+        selectedIndex: widget.selectedPage,
+      ),
+    );
+  }
+
+  String _buttonText(
+    BuildContext context,
+    ModerationServerState state,
+    ExternalDedicatedHostStatus externalStatus,
+  ) {
+    final l10n = context.l10n;
+    if (_starting || externalStatus == ExternalDedicatedHostStatus.starting) {
       return l10n.text('host.startingServer');
     }
 
@@ -155,6 +213,11 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
 
     if (state.selected) {
       return l10n.text('host.updateServer');
+    }
+
+    if (widget.lanOnly &&
+        externalStatus == ExternalDedicatedHostStatus.failed) {
+      return l10n.text('host.retryDedicatedServer');
     }
 
     if (widget.lanOnly) {
@@ -168,9 +231,20 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
     BuildContext context,
     ModerationServerState state,
   ) async {
-    if (_starting) {
+    final externalStatus = _dedicatedHostService.state.status;
+    final externalDedicatedLaunch = _usesExternalDedicatedLaunch();
+    if (_starting ||
+        externalStatus == ExternalDedicatedHostStatus.starting ||
+        externalStatus == ExternalDedicatedHostStatus.stopping) {
       NotificationService.info(
         message: context.l10n.text('host.progress.alreadyRunning'),
+      );
+      return;
+    }
+
+    if (externalStatus == ExternalDedicatedHostStatus.running) {
+      NotificationService.info(
+        message: context.l10n.text('host.localControl.connecting'),
       );
       return;
     }
@@ -182,37 +256,64 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
       return;
     }
 
-    if (widget.lanOnly && !await _ensureDedicatedHostConfigured(context)) {
-      return;
-    }
-    if (!mounted || !context.mounted) {
-      return;
-    }
-
     setState(() => _starting = true);
-    await showKyberDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      dismissWithEsc: false,
-      builder: (_) => HostStartProgressDialog(
-        titleKey: widget.lanOnly
-            ? 'host.progress.dedicatedTitle'
-            : 'host.progress.title',
-        onStart: (progress) => _executeStart(context, state, progress),
-        onConfigure: widget.lanOnly
-            ? () => _openDedicatedHostSetup(context)
-            : null,
-        onCleanup: widget.lanOnly
-            ? (progress) => sl
-                  .get<ExternalDedicatedHostService>()
-                  .cleanupOrphans(onProgress: progress)
-            : null,
-      ),
-    );
+    try {
+      if (externalDedicatedLaunch) {
+        final form = hostingForm.currentState;
+        if (form == null || !form.saveAndValidate()) return;
+        if (context.read<MapRotationCubit>().state.maps.isEmpty) {
+          NotificationService.error(
+            message: context.l10n.text('host.mapRotationRequired'),
+          );
+          return;
+        }
+      }
+      if (externalDedicatedLaunch &&
+          !await _ensureDedicatedHostConfigured(context)) {
+        return;
+      }
+      if (!mounted || !context.mounted) {
+        return;
+      }
 
-    if (mounted) {
-      setState(() => _starting = false);
+      await showKyberDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        dismissWithEsc: false,
+        builder: (_) => HostStartProgressDialog(
+          titleKey: externalDedicatedLaunch
+              ? 'host.progress.dedicatedTitle'
+              : 'host.progress.title',
+          onStart: (progress) => _executeStart(context, state, progress),
+          onConfigure: externalDedicatedLaunch
+              ? () => _openDedicatedHostSetup(context)
+              : null,
+          onCleanup: externalDedicatedLaunch
+              ? (progress) => sl
+                    .get<ExternalDedicatedHostService>()
+                    .cleanupOrphans(onProgress: progress)
+              : null,
+          onCancel: externalDedicatedLaunch
+              ? _dedicatedHostService.cancelStart
+              : null,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _starting = false);
+      }
     }
+  }
+
+  bool _usesExternalDedicatedLaunch() {
+    final form = hostingForm.currentState;
+    final onlineMode = form?.instantValue['onlineMode'];
+    if (onlineMode is bool) {
+      return !onlineMode;
+    }
+
+    final initialOnlineMode = form?.initialValue['onlineMode'];
+    return initialOnlineMode is bool && !initialOnlineMode;
   }
 
   Future<bool> _ensureDedicatedHostConfigured(BuildContext context) async {
@@ -224,6 +325,12 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
       return false;
     }
 
+    final detected = service.detectGamePath();
+    if (detected != null) {
+      service.gamePath = detected;
+      if (await service.isLaunchConfigured()) return true;
+      if (!context.mounted) return false;
+    }
     final configured = await _openDedicatedHostSetup(context);
     if (configured) {
       return service.isLaunchConfigured();
@@ -318,7 +425,7 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
       );
 
       final draft = HostStartDraft.fromForm(
-        Map<String, Object?>.from(form.value),
+        <String, Object?>{...form.initialValue, ...form.value},
         collection: collection,
         mapEntries: mapEntries,
       );
@@ -362,34 +469,35 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
       if (widget.lanOnly) {
         widget.onServerStarted?.call();
       }
+    } on ExternalDedicatedHostCancelledException {
+      SettingsBoxHeader._logger.info(
+        'LAN_STAGE[host.ui.start.cancelled] action=return_to_idle',
+      );
     } on HostStartRejectedException catch (e) {
       final message = e.messageKey == null
-          ? e.fallbackMessage ?? l10n.text('host.unexpectedStartServerError')
+          ? FailureArea.host.describe(e)
           : l10n.text(e.messageKey!, params: e.params);
       _progressError(progress, message: message);
       NotificationService.error(message: message);
     } on GrpcError catch (e) {
-      final message = l10n.text(
-        'host.failedToStartServer',
-        params: {'message': e.message ?? ''},
-      );
+      final message = FailureArea.host.describe(e);
       SettingsBoxHeader._logger.severe(
         'LAN_STAGE[host.ui.start.error.grpc] message=${e.message}',
       );
       _progressError(progress, message: message);
       NotificationService.error(message: message);
     } on Object catch (e, stack) {
+      final reason = safeDiagnostic(e);
       SettingsBoxHeader._logger.severe(
-        'LAN_STAGE[host.ui.start.error] error=$e',
-        e,
+        'LAN_STAGE[host.ui.start.error] error=$reason',
+        null,
         stack,
       );
       final message = l10n.text(
         'host.failedToStartServer',
-        params: {'message': e},
+        params: {'message': reason},
       );
       _progressError(progress, message: message);
-      NotificationService.error(message: message);
     }
   }
 
@@ -407,19 +515,24 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
 }
 
 class _LocalControlStatusChip extends StatelessWidget {
-  const _LocalControlStatusChip({required this.text});
+  const _LocalControlStatusChip({
+    required this.text,
+    this.color,
+  });
 
   final String text;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
+    final statusColor = color ?? Colors.green;
     return Container(
       height: 35,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: .32),
         border: Border.all(
-          color: Colors.green.withValues(alpha: .48),
+          color: statusColor.withValues(alpha: .48),
           width: 2,
         ),
         borderRadius: BorderRadius.circular(4),
@@ -431,7 +544,7 @@ class _LocalControlStatusChip extends StatelessWidget {
             width: 8,
             height: 8,
             decoration: BoxDecoration(
-              color: Colors.green,
+              color: statusColor,
               shape: BoxShape.circle,
             ),
           ),
@@ -441,7 +554,7 @@ class _LocalControlStatusChip extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: FluentTheme.of(context).typography.bodyStrong?.copyWith(
-              color: Colors.green,
+              color: statusColor,
             ),
           ),
         ],

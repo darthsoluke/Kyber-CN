@@ -3,6 +3,27 @@
 
 load("@grpc//bazel:grpc_build_system.bzl", "grpc_proto_library")
 
+exports_files(
+    glob(["Public/**/*.h"]) + [
+        "Source/Bridge/MinecraftRenderer.cpp",
+        "Source/Bridge/MinecraftBridgeRuntime.cpp",
+        "Source/Bridge/MinecraftInputBridge.cpp",
+        "Source/Bridge/MinecraftNativeInputAdapter.cpp",
+        "Source/Bridge/MinecraftNativeUi.cpp",
+        "Source/Bridge/MinecraftNativeVisual.cpp",
+        "Source/Bridge/MinecraftNativeCombat.cpp",
+        "Source/Bridge/MinecraftNativeRayQuery.cpp",
+        "Source/Bridge/MinecraftGameplay.cpp",
+        "Source/Bridge/MinecraftHud.cpp",
+        "Source/Bridge/MinecraftGuiSurface.cpp",
+        "Source/Bridge/SharedMemoryBridge.cpp",
+    ],
+    visibility = [
+        "//Tests:__pkg__",
+        "//MinecraftBridge:__pkg__",
+    ],
+)
+
 grpc_proto_library(
     name = "KyberCommonProto",
     srcs = ["Proto/kyber_common.proto"],
@@ -40,6 +61,8 @@ cc_binary(
         "/HIGHENTROPYVA:NO",
         "/BASE:0x00006FFFF0000000",
         "d3d11.lib",
+        "d3dcompiler.lib",
+        "windowscodecs.lib",
         "Ws2_32.lib",
         "dxgi.lib",
         "rpcrt4.lib",

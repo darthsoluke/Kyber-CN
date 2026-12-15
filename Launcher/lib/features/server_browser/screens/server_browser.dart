@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/material.dart' as mt;
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -25,6 +26,34 @@ import 'package:kyber_launcher/shared/ui/elements/filter_dropdown.dart';
 import 'package:kyber_launcher/shared/ui/layout/bordered_content.dart';
 import 'package:kyber_launcher/shared/ui/ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
+
+@visibleForTesting
+void syncSelectedServerSnapshot(
+  ServerBrowserCubit serverBrowser,
+  List<Object> servers,
+) {
+  final selectedServer = serverBrowser.state.selectedServer;
+  if (selectedServer == null) {
+    return;
+  }
+
+  final selectedId = _serverId(selectedServer);
+  for (final server in servers) {
+    if (_serverId(server) != selectedId) {
+      continue;
+    }
+
+    if (!identical(selectedServer, server)) {
+      serverBrowser.selectServer(server);
+    }
+    return;
+  }
+
+  serverBrowser.clearServer();
+}
+
+String _serverId(Object server) =>
+    server is ServerGroup ? server.serverInfo.id : (server as Server).id;
 
 class ServerBrowser extends StatefulWidget {
   const ServerBrowser({super.key, this.lanOnly = false});
@@ -73,8 +102,8 @@ class _ServerBrowserState extends State<ServerBrowser> {
                         return;
                       }
 
-                      _syncSelectedServer(
-                        context,
+                      syncSelectedServerSnapshot(
+                        context.read<ServerBrowserCubit>(),
                         (state as ServerListLoaded).servers,
                       );
                     },
@@ -87,8 +116,8 @@ class _ServerBrowserState extends State<ServerBrowser> {
                       return;
                     }
 
-                    _syncSelectedServer(
-                      context,
+                    syncSelectedServerSnapshot(
+                      context.read<ServerBrowserCubit>(),
                       (state as ServerListLoaded).servers,
                     );
                   },
@@ -141,29 +170,6 @@ class _ServerBrowserState extends State<ServerBrowser> {
         ),
       ],
     );
-  }
-
-  void _syncSelectedServer(BuildContext context, List<Object> servers) {
-    final selectedServer = context
-        .read<ServerBrowserCubit>()
-        .state
-        .selectedServer;
-    if (selectedServer == null) {
-      return;
-    }
-
-    final serverId = selectedServer is ServerGroup
-        ? selectedServer.serverInfo.id
-        : (selectedServer as Server).id;
-
-    final server = servers.where((s) {
-      final id = s is ServerGroup ? s.serverInfo.id : (s as Server).id;
-      return id == serverId;
-    }).toList();
-
-    if (server.isEmpty) {
-      context.read<ServerBrowserCubit>().clearServer();
-    }
   }
 }
 
@@ -236,73 +242,78 @@ class _HeaderBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    return Align(
-      child: SizedBox(
-        child: Row(
-          children: [
-            SizedBox(
-              width: 190,
-              child: lanOnly
-                  ? Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(mt.Icons.wifi_tethering, size: 16),
-                        const SizedBox(width: 6),
-                        Text(l10n.text('serverBrowser.lan')),
-                      ],
-                    )
-                  : KyberTabBar(
-                      tabs: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(mt.Icons.public, size: 16),
-                            const SizedBox(width: 6),
-                            Text(l10n.text('serverBrowser.online')),
-                          ],
-                        ),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(mt.Icons.wifi_tethering, size: 16),
-                            const SizedBox(width: 6),
-                            Text(l10n.text('serverBrowser.lan')),
-                          ],
-                        ),
-                      ],
-                      onChanged: onSourceChanged,
-                      selectedIndex: sourceIndex,
-                    ),
-            ),
-            const SizedBox(width: 15),
-            if (!lanOnly && sourceIndex == 0) ...[
-              const Expanded(
-                flex: 2,
-                child: _FilterDropdown(),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 820;
+        return Align(
+          child: Row(
+            children: [
+              SizedBox(
+                width: compact ? 145 : 190,
+                child: lanOnly
+                    ? Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(mt.Icons.wifi_tethering, size: 16),
+                          const SizedBox(width: 6),
+                          Text(l10n.text('serverBrowser.lan')),
+                        ],
+                      )
+                    : KyberTabBar(
+                        tabs: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(mt.Icons.public, size: 16),
+                              const SizedBox(width: 6),
+                              Text(l10n.text('serverBrowser.online')),
+                            ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(mt.Icons.wifi_tethering, size: 16),
+                              const SizedBox(width: 6),
+                              Text(l10n.text('serverBrowser.lan')),
+                            ],
+                          ),
+                        ],
+                        onChanged: onSourceChanged,
+                        selectedIndex: sourceIndex,
+                      ),
               ),
-              const SizedBox(width: 15),
-              const _OnlinePagination(),
-            ] else ...[
-              const Expanded(
-                child: _LanControls(),
-              ),
-              const SizedBox(width: 15),
-              const _LanPagination(),
+              SizedBox(width: compact ? 10 : 15),
+              if (!lanOnly && sourceIndex == 0) ...[
+                const Expanded(
+                  flex: 2,
+                  child: _FilterDropdown(),
+                ),
+                SizedBox(width: compact ? 10 : 15),
+                _OnlinePagination(compact: compact),
+              ] else ...[
+                Expanded(
+                  child: _LanControls(compact: compact),
+                ),
+                SizedBox(width: compact ? 10 : 15),
+                _LanPagination(compact: compact),
+              ],
             ],
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
 
 class _OnlinePagination extends StatelessWidget {
-  const _OnlinePagination();
+  const _OnlinePagination({required this.compact});
+
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 120,
+      width: compact ? 100 : 120,
       child: BlocBuilder<ServerListCubit, ServerListState>(
         builder: (context, state) {
           final pageText = '${state.page ?? 0}/${state.pages ?? 0}';
@@ -329,12 +340,14 @@ class _OnlinePagination extends StatelessWidget {
 }
 
 class _LanPagination extends StatelessWidget {
-  const _LanPagination();
+  const _LanPagination({required this.compact});
+
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 120,
+      width: compact ? 100 : 120,
       child: BlocBuilder<LanServerListCubit, ServerListState>(
         builder: (context, state) {
           final pageText = '${state.page ?? 0}/${state.pages ?? 0}';
@@ -361,7 +374,9 @@ class _LanPagination extends StatelessWidget {
 }
 
 class _LanControls extends StatelessWidget {
-  const _LanControls();
+  const _LanControls({required this.compact});
+
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -374,59 +389,107 @@ class _LanControls extends StatelessWidget {
             onChanged: context.read<LanServerListCubit>().setQuery,
           ),
         ),
-        const SizedBox(width: 10),
-        KyberButton(
-          text: l10n.text('serverBrowser.scanAddress'),
-          onPressed: () => context.read<LanServerListCubit>().loadServers(),
-        ),
-        const SizedBox(width: 10),
-        KyberButton(
-          text: l10n.text('serverBrowser.directConnect'),
-          onPressed: () async {
-            final result = await showKyberDialog<LanDirectConnectResult?>(
-              context: context,
-              builder: (_) => const LanDirectConnectDialog(),
-            );
-            if (!context.mounted) {
-              return;
-            }
-            if (result == null) {
-              return;
-            }
-
-            try {
-              final server = await LanServerHelper.directConnect(
-                address: result.host,
-                port: result.port,
+        SizedBox(width: compact ? 8 : 10),
+        if (compact)
+          _CompactLanAction(
+            label: l10n.text('serverBrowser.scanAddress'),
+            icon: mt.Icons.refresh_rounded,
+            onPressed: () => context.read<LanServerListCubit>().loadServers(),
+          )
+        else
+          KyberButton(
+            text: l10n.text('serverBrowser.scanAddress'),
+            onPressed: () => context.read<LanServerListCubit>().loadServers(),
+          ),
+        SizedBox(width: compact ? 8 : 10),
+        if (compact)
+          _CompactLanAction(
+            label: l10n.text('serverBrowser.directConnect'),
+            icon: mt.Icons.cable_rounded,
+            onPressed: () => _openDirectConnect(context),
+          )
+        else
+          KyberButton(
+            text: l10n.text('serverBrowser.directConnect'),
+            onPressed: () => _openDirectConnect(context),
+          ),
+        if (!compact) ...[
+          const SizedBox(width: 10),
+          BlocBuilder<LanServerListCubit, ServerListState>(
+            builder: (context, state) {
+              final loaded = state is ServerListLoaded
+                  ? state.servers.length
+                  : 0;
+              return Text(
+                l10n.text(
+                  'serverBrowser.lanCount',
+                  params: {'count': loaded},
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontFamily: FontFamily.battlefrontUI),
               );
-              if (!context.mounted) {
-                return;
-              }
-
-              context.read<ServerBrowserCubit>().selectServer(server);
-              context.read<ServerBrowserCubit>().joinServer();
-            } on Object catch (error) {
-              NotificationService.error(
-                title: l10n.text('serverBrowser.directConnectFailed'),
-                message: error.toString(),
-              );
-            }
-          },
-        ),
-        const SizedBox(width: 10),
-        BlocBuilder<LanServerListCubit, ServerListState>(
-          builder: (context, state) {
-            final loaded = state is ServerListLoaded ? state.servers.length : 0;
-            return Text(
-              l10n.text(
-                'serverBrowser.lanCount',
-                params: {'count': loaded},
-              ),
-              style: const TextStyle(fontFamily: FontFamily.battlefrontUI),
-            );
-          },
-        ),
+            },
+          ),
+        ],
       ],
+    );
+  }
+
+  Future<void> _openDirectConnect(BuildContext context) async {
+    final l10n = context.l10n;
+    final result = await showKyberDialog<LanDirectConnectResult?>(
+      context: context,
+      builder: (_) => const LanDirectConnectDialog(),
+    );
+    if (!context.mounted || result == null) {
+      return;
+    }
+
+    try {
+      final server = await LanServerHelper.directConnect(
+        address: result.host,
+        port: result.port,
+      );
+      if (!context.mounted) {
+        return;
+      }
+
+      context.read<ServerBrowserCubit>().selectServer(server);
+      context.read<ServerBrowserCubit>().joinServer();
+    } on Object catch (error) {
+      NotificationService.error(
+        title: l10n.text('serverBrowser.directConnectFailed'),
+        message: FailureArea.discovery.describe(error),
+      );
+    }
+  }
+}
+
+class _CompactLanAction extends StatelessWidget {
+  const _CompactLanAction({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return KyberTooltip(
+      message: label,
+      child: SizedBox(
+        width: 38,
+        child: KyberButton.withChild(
+          text: label,
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
+          onPressed: onPressed,
+          child: Icon(icon, size: 18),
+        ),
+      ),
     );
   }
 }

@@ -145,29 +145,39 @@ final class DedicatedServerModController {
 
     final metaData = await ModCollection.readCollection(file);
     final collectionHelper = CollectionHelper();
-    final modPaths = collectionHelper.getModsList(
-      metaData,
-      modDirectory: modsDirectory,
+    final loadPaths = _resolveContainedModPaths(
+      baseDirectory: dir,
+      references: collectionHelper.getModsList(
+        metaData,
+        modDirectory: modsDirectory,
+      ),
+      source: 'collection-file',
     );
-    final frostyModPaths = collectionHelper
-        .getModsList(metaData, listFrostyCollectionMods: false)
-        .map((path) => join(modsDirectory, basename(path)))
-        .toList(growable: false);
+    final rootPaths = _resolveContainedModPaths(
+      baseDirectory: dir,
+      references: collectionHelper.getModsList(
+        metaData,
+        listFrostyCollectionMods: false,
+      ),
+      source: 'collection-file',
+    );
 
-    _requireExistingModFiles(frostyModPaths, 'collection-file');
-
-    final fbMods = ModHelper.readFrostyMods(frostyModPaths);
-    _requireAllModsReadable(frostyModPaths, fbMods);
-    _requireCollectionModsReadable(fbMods);
+    final fbMods = _readFrostyMods(
+      rootPaths.absolutePaths,
+      source: 'collection-file roots',
+    );
+    _requireAllModsReadable(rootPaths.absolutePaths, fbMods);
+    _requireCollectionModsReadable(fbMods, rootPaths.basePath);
 
     final gameplayMods = ModHelper.filterGameplayMods(fbMods);
     return DedicatedServerModConfig(
       modData: ModData(
-        basePath: _normalizeBasePathForServer(modsDirectory),
-        modPaths: modPaths,
+        basePath: _normalizeBasePathForServer(loadPaths.basePath),
+        modPaths: loadPaths.relativePaths,
         mods: gameplayMods.map((mod) => mod.toServerMod()),
-        explodedMods: ModHelper.expandMods(
+        explodedMods: _expandMods(
           gameplayMods,
+          source: 'collection-file',
         ).map((mod) => mod.toServerMod()),
       ),
       gameplayMods: gameplayMods,
@@ -182,9 +192,7 @@ final class DedicatedServerModController {
       );
     }
 
-    final rawMods = RawMods.fromJson(
-      jsonDecode(file.readAsStringSync()) as Map<String, dynamic>,
-    );
+    final rawMods = _readRawMods(file);
     if (rawMods.basePath.trim().isEmpty) {
       throw const DedicatedServerModConfigException(
         'raw-mods basePath must not be empty.',
@@ -198,37 +206,37 @@ final class DedicatedServerModController {
       );
     }
 
-    final frostyModPaths = rawMods.modPaths
-        .map((path) => join(rawMods.basePath, path))
-        .toList(growable: false);
-    _requireExistingModFiles(frostyModPaths, 'raw-mods');
+    final rootPaths = _resolveContainedModPaths(
+      baseDirectory: dir,
+      references: rawMods.rootPaths,
+      source: 'raw-mods rootPaths',
+    );
+    final loadPaths = _resolveContainedModPaths(
+      baseDirectory: dir,
+      references: rawMods.loadPaths,
+      source: 'raw-mods loadPaths',
+    );
 
-    final fbMods = ModHelper.readFrostyMods(frostyModPaths);
-    _requireAllModsReadable(frostyModPaths, fbMods);
-    _requireCollectionModsReadable(fbMods);
+    final fbMods = _readFrostyMods(
+      rootPaths.absolutePaths,
+      source: 'raw-mods rootPaths',
+    );
+    _requireAllModsReadable(rootPaths.absolutePaths, fbMods);
+    _requireCollectionModsReadable(fbMods, rootPaths.basePath);
+    _readFrostyMods(loadPaths.absolutePaths, source: 'raw-mods loadPaths');
 
     final gameplayMods = ModHelper.filterGameplayMods(fbMods);
     return DedicatedServerModConfig(
       modData: ModData(
-        basePath: rawMods.basePath,
-        modPaths: rawMods.modPaths,
+        basePath: _normalizeBasePathForServer(loadPaths.basePath),
+        modPaths: loadPaths.relativePaths,
         mods: gameplayMods.map((mod) => mod.toServerMod()),
-        explodedMods: ModHelper.expandMods(
+        explodedMods: _expandMods(
           gameplayMods,
+          source: 'raw-mods rootPaths',
         ).map((mod) => mod.toServerMod()),
       ),
       gameplayMods: gameplayMods,
-    );
-  }
-
-  void _requireExistingModFiles(List<String> paths, String source) {
-    final missing = paths.where((path) => !File(path).existsSync()).toList();
-    if (missing.isEmpty) {
-      return;
-    }
-
-    throw DedicatedServerModConfigException(
-      '$source references missing mod file(s): ${missing.join(', ')}',
     );
   }
 
@@ -242,19 +250,120 @@ final class DedicatedServerModController {
     );
   }
 
-  void _requireCollectionModsReadable(List<FrostyMod> mods) {
-    final collectionModPaths = mods
+  void _requireCollectionModsReadable(List<FrostyMod> mods, String basePath) {
+    final collectionReferences = mods
         .where((mod) => mod.isCollection)
         .expand(ModHelper.getCollectionMods)
         .toList(growable: false);
-    if (collectionModPaths.isEmpty) {
+    if (collectionReferences.isEmpty) {
       return;
     }
 
-    _requireExistingModFiles(collectionModPaths, 'frosty collection');
+    if (collectionReferences.any(
+      (path) => extension(path).toLowerCase() == '.fbcollection',
+    )) {
+      throw const DedicatedServerModConfigException(
+        'Nested Frosty collections are not supported. Expand the inner '
+        'collection into direct .fbmod dependencies before hosting.',
+      );
+    }
 
-    final collectionMods = ModHelper.readFrostyMods(collectionModPaths);
-    _requireAllModsReadable(collectionModPaths, collectionMods);
+    final collectionPaths = _resolveContainedModPaths(
+      baseDirectory: Directory(basePath),
+      references: collectionReferences,
+      source: 'frosty collection',
+    );
+    final collectionMods = _readFrostyMods(
+      collectionPaths.absolutePaths,
+      source: 'frosty collection',
+    );
+    _requireAllModsReadable(collectionPaths.absolutePaths, collectionMods);
+  }
+
+  RawMods _readRawMods(File file) {
+    try {
+      final json = jsonDecode(file.readAsStringSync());
+      if (json is! Map<String, Object?>) {
+        throw const FormatException('Expected a JSON object.');
+      }
+
+      return RawMods.fromJson(json);
+    } on Object catch (error) {
+      throw DedicatedServerModConfigException(
+        'Failed to parse raw-mods manifest ${file.path}: $error',
+      );
+    }
+  }
+
+  List<FrostyMod> _readFrostyMods(
+    List<String> paths, {
+    required String source,
+  }) {
+    try {
+      return ModHelper.readFrostyMods(paths);
+    } on ModReadException catch (error) {
+      throw DedicatedServerModConfigException('$source: ${error.message}');
+    }
+  }
+
+  List<FrostyMod> _expandMods(List<FrostyMod> mods, {required String source}) {
+    try {
+      return ModHelper.expandMods(mods);
+    } on ModReadException catch (error) {
+      throw DedicatedServerModConfigException('$source: ${error.message}');
+    }
+  }
+
+  ({String basePath, List<String> absolutePaths, List<String> relativePaths})
+  _resolveContainedModPaths({
+    required Directory baseDirectory,
+    required Iterable<String> references,
+    required String source,
+  }) {
+    final canonicalBase = baseDirectory.resolveSymbolicLinksSync();
+    final absolutePaths = <String>[];
+    final relativePaths = <String>[];
+    for (final reference in references) {
+      final trimmed = reference.trim();
+      if (trimmed.isEmpty) {
+        throw DedicatedServerModConfigException(
+          '$source contains an empty Mod path.',
+        );
+      }
+
+      final candidate = normalize(
+        isAbsolute(trimmed) ? trimmed : join(canonicalBase, trimmed),
+      );
+      final file = File(candidate);
+      if (!file.existsSync()) {
+        throw DedicatedServerModConfigException(
+          '$source references a missing Mod file: $candidate',
+        );
+      }
+
+      final canonicalFile = file.resolveSymbolicLinksSync();
+      if (!isWithin(canonicalBase, canonicalFile)) {
+        throw DedicatedServerModConfigException(
+          '$source references a Mod outside its configured directory: '
+          '$reference',
+        );
+      }
+      final fileExtension = extension(canonicalFile).toLowerCase();
+      if (fileExtension != '.fbmod' && fileExtension != '.fbcollection') {
+        throw DedicatedServerModConfigException(
+          '$source references an unsupported Mod file: $reference',
+        );
+      }
+
+      absolutePaths.add(canonicalFile);
+      relativePaths.add(relative(canonicalFile, from: canonicalBase));
+    }
+
+    return (
+      basePath: canonicalBase,
+      absolutePaths: absolutePaths,
+      relativePaths: relativePaths,
+    );
   }
 
   String _normalizeBasePathForServer(String path) {

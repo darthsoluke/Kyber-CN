@@ -7,7 +7,6 @@ import 'package:kyber_launcher/features/nexusmods/services/download_service.dart
 import 'package:kyber_launcher/features/nexusmods/services/nexusmods_service.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:logging/logging.dart';
-import 'package:path/path.dart';
 
 class ResolvedDownload {
   const ResolvedDownload({
@@ -26,7 +25,7 @@ class ResolvedDownload {
 class DownloadLinkResolver {
   DownloadLinkResolver({
     ModBridgeGRPCService? modBridgeService,
-  })  : _modBridgeService = modBridgeService ?? sl.get<ModBridgeGRPCService>();
+  }) : _modBridgeService = modBridgeService ?? sl.get<ModBridgeGRPCService>();
 
   final ModBridgeGRPCService _modBridgeService;
   final Logger _logger = Logger('download_link_resolver');
@@ -42,6 +41,9 @@ class DownloadLinkResolver {
       case DownloadLinkType.direct:
         return _resolveDirectLink(request);
 
+      case DownloadLinkType.serverHosted:
+        return _resolveServerHostedLink(request);
+
       case DownloadLinkType.kyber:
         return _resolveKyberLink(request);
     }
@@ -50,7 +52,9 @@ class DownloadLinkResolver {
   Future<ResolvedDownload> _resolveNxmLink(DownloadRequest request) async {
     try {
       final uri = Uri.parse(request.link);
-      final downloadUrl = await sl.get<NexusModsService>().generateDownloadLink(uri);
+      final downloadUrl = await sl.get<NexusModsService>().generateDownloadLink(
+        uri,
+      );
       final filename = downloadUrl.split('/').last.split('?').first;
 
       _logger.info('Resolved NXM link to: $filename');
@@ -88,7 +92,8 @@ class DownloadLinkResolver {
   }
 
   Future<ResolvedDownload> _resolveDirectLink(DownloadRequest request) async {
-    var filename = request.filename ?? request.link.split('/').last.split('?').first;
+    var filename =
+        request.filename ?? request.link.split('/').last.split('?').first;
     var size = request.size;
 
     if (filename.isEmpty || !filename.contains('.') || size == null) {
@@ -122,6 +127,18 @@ class DownloadLinkResolver {
       filename: filename,
       type: DownloadLinkType.direct,
       size: size,
+    );
+  }
+
+  Future<ResolvedDownload> _resolveServerHostedLink(
+    DownloadRequest request,
+  ) async {
+    final resolved = await _resolveDirectLink(request);
+    return ResolvedDownload(
+      url: resolved.url,
+      filename: resolved.filename,
+      type: DownloadLinkType.serverHosted,
+      size: resolved.size,
     );
   }
 

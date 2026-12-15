@@ -5,3 +5,15 @@ artifacts/module/
 
 pubspec.lock
 pubspec_overrides.yaml
+artifacts/KyberCN-Windows-*/
+artifacts/KyberCN-Windows-*.zip
+artifacts/KyberCN-*-Setup-Win64.exe
+artifacts/KyberCN-*-Setup-Win64.exe.sha256
+CLI/dev_build/
+CLI/*.log
+Module/.bazel_out/
+Module/bbhm6hqe/
+Module/build_dedicated.log
+Module/bazelisk.exe
+/build/
+/logs/

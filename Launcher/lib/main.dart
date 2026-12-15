@@ -1,3 +1,4 @@
+import 'package:kyber/diagnostics.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -89,6 +90,8 @@ Future<void> initSentry(String currentVersion) async => SentryFlutter.init(
       ..debug = false
       ..beforeSend = (SentryEvent event, Hint? hint) {
         final exception = event.exceptions?.firstOrNull?.throwable;
+        final text = event.toJson().toString();
+        if (containsSensitiveDiagnostic(text)) return null;
 
         if (exception is SocketException ||
             exception is WebSocketException ||

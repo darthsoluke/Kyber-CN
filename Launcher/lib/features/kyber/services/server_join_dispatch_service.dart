@@ -1,11 +1,10 @@
 import 'package:kyber/kyber.dart';
-import 'package:kyber_collection/kyber_collection.dart';
 import 'package:kyber_launcher/core/routing/app_router.dart';
 import 'package:kyber_launcher/features/kyber/services/server_join_confirmation_service.dart';
+import 'package:kyber_launcher/features/kyber/services/server_join_collection_service.dart';
 import 'package:kyber_launcher/features/kyber/services/server_join_plan_service.dart';
 import 'package:kyber_launcher/features/maxima/dialogs/maxima_start_game_dialog.dart';
 import 'package:kyber_launcher/features/maxima/services/maxima_instance_service.dart';
-import 'package:kyber_launcher/features/mod_collections/providers/mod_collection_cubit.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
 import 'package:logging/logging.dart';
@@ -18,7 +17,8 @@ class ServerJoinDispatchService {
 
   Future<void> dispatch({
     required ServerJoinPlan plan,
-    required ModCollectionMetaData collection,
+    required ServerJoinBundle bundle,
+    bool requireFreshModLoad = false,
   }) async {
     final confirmation = ServerJoinConfirmationService();
     final clientInstance = sl.get<MaximaInstanceService>().clientInstance;
@@ -30,17 +30,19 @@ class ServerJoinDispatchService {
       'type=${plan.request.type.name} '
       'joinTokenPresent=${plan.request.joinToken.isNotEmpty} '
       'passwordPresent=${plan.request.password.isNotEmpty} '
-      'collectionMods=${collection.mods.length}',
+      'collectionMods=${bundle.collection.mods.length} '
+      'launchMods=${bundle.launchMods.length} '
+      'requireFreshModLoad=$requireFreshModLoad',
     );
     if (clientInstance == null) {
       _logger.info('LAN_STAGE[join.dispatch.launch_game]');
       final result = await showKyberDialog<MaximaLaunchResult>(
         context: navigatorKey.currentContext!,
         builder: (_) => MaximaStartGameDialog(
-          mods: collection.getLocalMods().whereType<FrostyMod>().toList(),
+          mods: bundle.launchMods,
           initializeRequest: InitializeRequest(
             joinServer: plan.request,
-            modData: collection.getInterfaceData(),
+            modData: bundle.modData,
           ),
         ),
       );
@@ -55,6 +57,17 @@ class ServerJoinDispatchService {
       }
       _logger.info('DIRECT_STAGE[join.dispatch.launch_game.done]');
       return;
+    }
+
+    if (requireFreshModLoad) {
+      _logger.warning(
+        'MOD_SYNC[join.dispatch.blocked] reason=running_client_stale_mods '
+        'pid=${clientInstance.pid}',
+      );
+      throw StateError(
+        'This server uses server-hosted Mods. Close the running BFII client '
+        'and join again so the verified Mod files can be loaded at startup.',
+      );
     }
 
     _logger.info('LAN_STAGE[join.dispatch.live_rpc]');

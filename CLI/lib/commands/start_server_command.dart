@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
@@ -7,13 +6,13 @@ import 'package:kyber/kyber.dart';
 import 'package:kyber_cli/bfii_host/bfii_host_server.dart';
 import 'package:kyber_cli/command_runner.dart';
 import 'package:kyber_cli/gen/api/maxima.dart';
+import 'package:kyber_cli/services/dedicated_server_mod_sync_service.dart';
 import 'package:kyber_cli/utils/env_helper.dart';
 import 'package:kyber_cli/utils/kyber_grpc_server.dart';
 import 'package:kyber_cli/utils/windows_env.dart';
 import 'package:mason_logger/mason_logger.dart';
 
 const _denuvoLogPrefix = 'Got Denuvo Token: ';
-const _bfiiContentId = '1035052';
 
 class StartServerCommand extends Command<int> {
   StartServerCommand({required Logger logger, required this.logStream})
@@ -76,6 +75,13 @@ class StartServerCommand extends Command<int> {
         'game-args',
         help: 'Specify the game arguments',
         valueHelp: '[arg1, arg2, ...]',
+      )
+      ..addFlag(
+        'server-mod-sync',
+        defaultsTo: true,
+        help:
+            'Allow clients to download missing gameplay mods directly from '
+            'this host on TCP $dedicatedModSyncPort.',
       )
       ..addSeparator('Maxima Options')
       ..addOption(
@@ -160,6 +166,27 @@ class StartServerCommand extends Command<int> {
       _ => null,
     };
     if (launchConfig == null) {
+      return ExitCode.usage.code;
+    }
+
+    late final bool serverModSyncEnabled;
+    try {
+      if (launchConfig.onlineMode && launchConfig.serverPort != 25200) {
+        throw const BfiiHostConfigException(
+          'Kyber online hosting requires UDP/25200. Custom server ports are '
+          'supported only by offline/direct hosting.',
+        );
+      }
+      final requestedModSync = _resolveServerModSyncEnabled();
+      serverModSyncEnabled = requestedModSync && !launchConfig.onlineMode;
+      if (requestedModSync && launchConfig.onlineMode) {
+        _logger.info(
+          'MOD_SYNC[cli.skip] reason=online_mode '
+          'Server-hosted downloads are available only to direct servers.',
+        );
+      }
+    } on BfiiHostConfigException catch (e) {
+      _logger.err(e.message);
       return ExitCode.usage.code;
     }
 
@@ -338,17 +365,6 @@ class StartServerCommand extends Command<int> {
       'wsScheme=${kyberService.webSocketScheme}',
     );
 
-    try {
-      await _prepareLocalBfiiLicense(
-        gamePath: launchConfig.gamePath,
-        mode: licenseMode,
-        contentId: _bfiiContentId,
-      );
-    } on BfiiHostConfigException catch (e) {
-      _logger.err(e.message);
-      return ExitCode.usage.code;
-    }
-
     if (licenseMode == _BfiiLicenseMode.reuse) {
       try {
         await licenseService.fetch(
@@ -359,11 +375,6 @@ class StartServerCommand extends Command<int> {
         _logger.err(e.message);
         return ExitCode.usage.code;
       }
-    } else {
-      _logger.info(
-        'Local BFII license was provisioned before launch; Maxima launch will '
-        'reuse the verified license instead of racing another refresh.',
-      );
     }
 
     logStream.listen((event) {
@@ -403,83 +414,111 @@ class StartServerCommand extends Command<int> {
       return ExitCode.usage.code;
     }
 
-    _logger.info('Kyber is listening on port $kyberPort');
-
-    final server = KyberGRPCServer();
-    await server.start();
-
-    final serverPort = launchConfig.serverPort;
-
-    if (onlineMode && serverPort != 25200) {
-      _logger.warn(
-        'Custom server ports are only fully supported in direct BFII host '
-        'mode. '
-        'Kyber online registration still assumes port 25200.',
+    final modSyncService = DedicatedServerModSyncService(logger: _logger);
+    if (!serverModSyncEnabled) {
+      Env.set('KYBER_MOD_SYNC_ENABLED', '0');
+      _logger.info(
+        'MOD_SYNC[cli.disabled] Server-hosted mod downloads are disabled.',
       );
-    }
-
-    server.setInitializeRequest(
-      InitializeRequest(
-        modData: modData,
-        startupCommands: sessionConfig.startupCommands,
-        startServer: StartServerRequest(
-          password:
-              (Platform.environment['KYBER_SERVER_PASSWORD'] ??
-                      argResults?['server-password'])
-                  as String?,
-          description:
-              (Platform.environment['KYBER_SERVER_DESCRIPTION'] ??
-                      argResults?['server-description'])
-                  as String?,
-          mapRotation: sessionConfig.mapRotation,
-          maxPlayers: launchConfig.maxPlayers,
-          onlineMode: onlineMode,
-          port: serverPort,
-          name: launchConfig.serverName,
-        ),
-      ),
-    );
-
-    late final int pid;
-    try {
-      pid = await BfiiHostRuntimeService(logger: _logger).start(
-        gamePath: launchConfig.gamePath,
-        modulePath: launchConfig.modulePath,
-        interfacePort: int.parse(kyberPort),
-        serverPort: serverPort,
-        gameplayMods: gameplayMods,
-        gameArgs: launchConfig.gameArgs,
-        // Credentials are consumed by loginFlow above. BFII must launch through
-        // the normal Maxima offer path, not OnlineOffline(contentId).
-        credentials: null,
-      );
-    } on BfiiHostRuntimeException catch (e) {
-      _logger.err(e.message);
-      return ExitCode.usage.code;
-    }
-
-    final completion = Completer<void>();
-    lsxGetEventStream(pid: pid).listen(
-      (event) async {
-        if (event == 'RequestLicense') {
+    } else {
+      try {
+        final manifest = await modSyncService.start(gameplayMods: gameplayMods);
+        if (manifest == null) {
+          Env.set('KYBER_MOD_SYNC_ENABLED', '0');
+        } else {
+          Env.set('KYBER_MOD_SYNC_ENABLED', '1');
+          Env.set('KYBER_MOD_SYNC_PORT', dedicatedModSyncPort.toString());
+          Env.set('KYBER_MOD_SYNC_MANIFEST_SHA256', manifest.sha256);
           _logger.info(
-            'Game requested license; BFII host-server health check continues '
-            'separately.',
-          );
-          unawaited(
-            licenseService.upload(id: authContext.licenseId).catchError((
-              Object e,
-            ) {
-              _logger.err('License upload failed: $e');
-            }),
+            'MOD_SYNC[cli.ready] port=$dedicatedModSyncPort '
+            'mods=${manifest.mods.length} manifestSha256=${manifest.sha256}',
           );
         }
-      },
-      onDone: completion.complete,
-      onError: (e) => completion.complete(),
-    );
+      } on DedicatedServerModSyncException catch (e) {
+        _logger.err(e.message);
+        await modSyncService.stop();
+        return ExitCode.usage.code;
+      }
+    }
 
-    await completion.future;
+    try {
+      _logger.info('Kyber is listening on port $kyberPort');
+
+      final server = KyberGRPCServer();
+      await server.start();
+
+      final serverPort = launchConfig.serverPort;
+
+      server.setInitializeRequest(
+        InitializeRequest(
+          modData: modData,
+          startupCommands: sessionConfig.startupCommands,
+          startServer: StartServerRequest(
+            password:
+                (Platform.environment['KYBER_SERVER_PASSWORD'] ??
+                        argResults?['server-password'])
+                    as String?,
+            description:
+                (Platform.environment['KYBER_SERVER_DESCRIPTION'] ??
+                        argResults?['server-description'])
+                    as String?,
+            mapRotation: sessionConfig.mapRotation,
+            maxPlayers: launchConfig.maxPlayers,
+            onlineMode: onlineMode,
+            port: serverPort,
+            name: launchConfig.serverName,
+          ),
+        ),
+      );
+
+      late final int pid;
+      try {
+        pid = await BfiiHostRuntimeService(logger: _logger).start(
+          gamePath: launchConfig.gamePath,
+          modulePath: launchConfig.modulePath,
+          interfacePort: int.parse(kyberPort),
+          serverPort: serverPort,
+          gameplayMods: gameplayMods,
+          gameArgs: launchConfig.gameArgs,
+          // Credentials are consumed by loginFlow above. BFII must launch
+          // through the normal Maxima offer path, not OnlineOffline(contentId).
+          credentials: null,
+        );
+      } on BfiiHostRuntimeException catch (e) {
+        _logger.err(e.message);
+        return ExitCode.usage.code;
+      }
+
+      final completion = Completer<void>();
+      lsxGetEventStream(pid: pid).listen(
+        (event) async {
+          if (event == 'RequestLicense') {
+            _logger.info(
+              'Game requested license; BFII host-server health check continues '
+              'separately.',
+            );
+            unawaited(
+              licenseService.upload(id: authContext.licenseId).catchError((
+                Object e,
+              ) {
+                _logger.err('License upload failed: $e');
+              }),
+            );
+          }
+        },
+        onDone: completion.complete,
+        onError: (Object e, StackTrace trace) =>
+            completion.completeError(e, trace),
+        cancelOnError: true,
+      );
+
+      await completion.future;
+    } on Object catch (error) {
+      _logger.err('Dedicated session failed: $error');
+      return ExitCode.software.code;
+    } finally {
+      await modSyncService.stop();
+    }
 
     return ExitCode.success.code;
   }
@@ -502,6 +541,24 @@ class StartServerCommand extends Command<int> {
     }
 
     return null;
+  }
+
+  bool _resolveServerModSyncEnabled() {
+    final optionValue = (argResults?.wasParsed('server-mod-sync') ?? false)
+        ? argResults!['server-mod-sync'] as bool
+        : null;
+    if (optionValue != null) {
+      return optionValue;
+    }
+
+    final envValue =
+        Platform.environment['KYBER_SERVER_MOD_SYNC_ENABLED'] ??
+        Platform.environment['KYBER_MOD_SYNC_ALLOW_SERVER_DOWNLOAD'];
+    return _parseBoolEnv(
+      name: 'KYBER_SERVER_MOD_SYNC_ENABLED',
+      value: envValue,
+      defaultValue: true,
+    );
   }
 
   bool _resolveCredentiallessHost({
@@ -566,6 +623,21 @@ class StartServerCommand extends Command<int> {
     return value == null || value.isEmpty ? null : value;
   }
 
+  bool _parseBoolEnv({
+    required String name,
+    required String? value,
+    required bool defaultValue,
+  }) {
+    return switch (value?.trim().toLowerCase()) {
+      null || '' => defaultValue,
+      '0' || 'false' || 'no' || 'off' => false,
+      '1' || 'true' || 'yes' || 'on' => true,
+      final invalid => throw BfiiHostConfigException(
+        '$name must be 1 or 0, got "$invalid".',
+      ),
+    };
+  }
+
   void _configureLicenseEnvironment({
     required _BfiiLicenseMode mode,
     required String? denuvoTokenOverride,
@@ -587,256 +659,6 @@ class StartServerCommand extends Command<int> {
       'BFII license mode: ${mode.name}'
       '${denuvoTokenOverride == null ? '' : ' with explicit Denuvo token'}',
     );
-  }
-
-  Future<void> _prepareLocalBfiiLicense({
-    required String gamePath,
-    required _BfiiLicenseMode mode,
-    required String contentId,
-  }) async {
-    _cleanInvalidLocalBfiiLicenseFiles(contentId: contentId);
-
-    if (mode != _BfiiLicenseMode.refresh) {
-      _logger.info(
-        'BFII local license refresh is disabled; using existing license state.',
-      );
-      return;
-    }
-
-    _logger.info(
-      'Requesting and saving BFII license before host process launch...',
-    );
-    late final String authToken;
-    try {
-      authToken = await getAuthToken();
-    } catch (e) {
-      throw BfiiHostConfigException(
-        'Failed to read Maxima/EA OAuth access token before BFII license '
-        'provisioning. Sign in through EA/Maxima, then retry: $e',
-      );
-    }
-
-    try {
-      await provisionGameLicense(
-        gamePath: gamePath,
-        user: authToken,
-        pass: '',
-        contentId: contentId,
-      );
-    } catch (e) {
-      throw BfiiHostConfigException(
-        'Failed to provision BFII license through Maxima/EA OAuth before '
-        'launch: $e',
-      );
-    }
-
-    await _waitForStableLocalBfiiLicenseFiles(contentId: contentId);
-
-    // The license was refreshed explicitly. Keeping this flag set lets Maxima
-    // request/write the same license again inside start_game(), which can race
-    // BFII's startup license read and surface as EA Invalid Cipher 0x0006.
-    Env.delete('MAXIMA_FORCE_LICENSE_REFRESH');
-    _logger.info(
-      'BFII license is stable; disabled duplicate Maxima refresh for launch.',
-    );
-  }
-
-  void _cleanInvalidLocalBfiiLicenseFiles({required String contentId}) {
-    if (!Platform.isWindows) {
-      return;
-    }
-
-    final programData = Platform.environment['ProgramData'];
-    if (programData == null || programData.trim().isEmpty) {
-      throw const BfiiHostConfigException(
-        'ProgramData is not set; cannot clean stale BFII license files.',
-      );
-    }
-
-    final licenseDirectory = Directory(
-      '$programData\\Electronic Arts\\EA Services\\License',
-    );
-    if (!licenseDirectory.existsSync()) {
-      return;
-    }
-
-    for (final fileName in ['$contentId.dlf', '${contentId}_cached.dlf']) {
-      final file = File('${licenseDirectory.path}\\$fileName');
-      if (!file.existsSync()) {
-        continue;
-      }
-
-      if (_hasEncodedLicenseSignatureHeader(file)) {
-        _logger.info(
-          'Existing BFII license file has a valid encoded signature header: '
-          '${file.path}',
-        );
-        continue;
-      }
-
-      try {
-        file.deleteSync();
-        _logger.info(
-          'Removed invalid BFII license file before refresh: ${file.path}',
-        );
-      } on FileSystemException catch (e) {
-        throw BfiiHostConfigException(
-          'Failed to remove invalid BFII license file ${file.path}: '
-          '${e.message}',
-        );
-      }
-    }
-  }
-
-  bool _hasEncodedLicenseSignatureHeader(File file) {
-    const headerLength = 65;
-    RandomAccessFile? handle;
-    try {
-      handle = file.openSync();
-      if (handle.lengthSync() < headerLength) {
-        return false;
-      }
-
-      return _isValidEncodedLicenseSignatureHeader(
-        handle.readSync(headerLength),
-      );
-    } on FileSystemException {
-      return false;
-    } finally {
-      handle?.closeSync();
-    }
-  }
-
-  Future<void> _waitForStableLocalBfiiLicenseFiles({
-    required String contentId,
-  }) async {
-    if (!Platform.isWindows) {
-      return;
-    }
-
-    final licenseDirectory = _licenseDirectory();
-    if (licenseDirectory == null) {
-      throw const BfiiHostConfigException(
-        'EA license directory is missing after Maxima license provisioning.',
-      );
-    }
-
-    final main = File('${licenseDirectory.path}\\$contentId.dlf');
-    final cached = File('${licenseDirectory.path}\\${contentId}_cached.dlf');
-    final deadline = DateTime.now().add(const Duration(seconds: 15));
-    Object? lastError;
-
-    while (DateTime.now().isBefore(deadline)) {
-      try {
-        _assertStableLicenseFile(main);
-        _assertStableLicenseFile(cached);
-        _logger.info(
-          'BFII license files are present, signed, and stable: '
-          '${main.path}',
-        );
-        return;
-      } on Object catch (e) {
-        lastError = e;
-      }
-
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-    }
-
-    throw BfiiHostConfigException(
-      'BFII license files did not become stable after Maxima provisioning. '
-      'Last error: $lastError',
-    );
-  }
-
-  Directory? _licenseDirectory() {
-    final programData = Platform.environment['ProgramData'];
-    if (programData == null || programData.trim().isEmpty) {
-      return null;
-    }
-
-    final directory = Directory(
-      '$programData\\Electronic Arts\\EA Services\\License',
-    );
-    return directory.existsSync() ? directory : null;
-  }
-
-  void _assertStableLicenseFile(File file) {
-    if (!file.existsSync()) {
-      throw BfiiHostConfigException('Missing BFII license file: ${file.path}');
-    }
-
-    if (!_hasEncodedLicenseSignatureHeader(file)) {
-      throw BfiiHostConfigException(
-        'BFII license signature header is invalid: ${file.path}',
-      );
-    }
-
-    final modified = file.lastModifiedSync();
-    final quietFor = DateTime.now().difference(modified);
-    if (quietFor < const Duration(milliseconds: 750)) {
-      throw BfiiHostConfigException(
-        'BFII license file is still being written: ${file.path}',
-      );
-    }
-  }
-
-  bool _isValidEncodedLicenseSignatureHeader(List<int> header) {
-    if (header.isEmpty || header.first == 0) {
-      return false;
-    }
-
-    var seenPadding = false;
-    final encoded = <int>[];
-    for (final byte in header) {
-      if (byte == 0) {
-        seenPadding = true;
-        continue;
-      }
-
-      if (seenPadding || byte < 32 || byte > 126) {
-        return false;
-      }
-
-      encoded.add(byte);
-    }
-
-    if (encoded.length < 40) {
-      return false;
-    }
-
-    try {
-      final decoded = base64.decode(ascii.decode(encoded));
-      return _derSequenceLength(decoded) == decoded.length;
-    } on FormatException {
-      return false;
-    }
-  }
-
-  int? _derSequenceLength(List<int> bytes) {
-    if (bytes.length < 2 || bytes.first != 0x30) {
-      return null;
-    }
-
-    final lengthByte = bytes[1];
-    if ((lengthByte & 0x80) == 0) {
-      final totalLength = 2 + lengthByte;
-      return totalLength <= bytes.length ? totalLength : null;
-    }
-
-    final lengthByteCount = lengthByte & 0x7f;
-    if (lengthByteCount == 0 ||
-        lengthByteCount > 4 ||
-        bytes.length < 2 + lengthByteCount) {
-      return null;
-    }
-
-    var payloadLength = 0;
-    for (var i = 0; i < lengthByteCount; i++) {
-      payloadLength = (payloadLength << 8) + bytes[2 + i];
-    }
-
-    final totalLength = 2 + lengthByteCount + payloadLength;
-    return totalLength <= bytes.length ? totalLength : null;
   }
 }
 

@@ -1,74 +1,26 @@
-# Kyber self-hosting notes
+# Hosting KyberCN
 
-This repository currently supports two separate hosting paths. Keep them separate when testing.
+## 1. Dedicated Windows host
 
-Self-hosting here means replacing Kyber server registration/proxy routing or bypassing it with direct UDP. It does not currently replace EA/Maxima game launch and login.
+Start the room in the Launcher. Choose Join on this PC to start a separate player. While a public invitation is active, Join via SakuraFRP connects through the advertised ports using the host's local Mods. The server continues running when the player exits. The host runs BFII in dedicated mode and uses the EA account session. LAN rooms do not register with the public KYBER API.
 
-The dedicated server path is not a listen server. It still starts the Battlefront II executable as the Frostbite host process, but `KYBER_DEDICATED_SERVER=1` switches the injected Module into server-only mode. The server process must report `dedicated=1`, `runningHosted=0`, and `isLocalHost=0`; a local playable client joining itself is not a valid dedicated-server success condition.
+| Service | Transport | Scope |
+| --- | --- | --- |
+| Gameplay | UDP, configurable (default 25200) | Players |
+| Room metadata | UDP 25249 | Discovery and direct join |
+| Optional Mod downloads | TCP 26212 | Players with a download address |
+| Control | TCP 19103 | Loopback only; never publish |
 
-## 1. Direct public hosting without Kyber API registration
+A SakuraFRP invitation uses two tunnels. The game uses UDP. The other tunnel carries UDP discovery or, on supported non-mainland nodes with Mod sharing, HTTP room metadata and downloads. Keep the entire invitation intact. Ports need not be adjacent or match the local ports. A tunnel marked online is not proof of an end-to-end join: verify from another network.
 
-This is the practical short-term path for running a community-style dedicated server on your own public machine or VPS. It disables Kyber server registration, proxy routing, and join-token validation, then exposes the game UDP port directly.
-
-Server:
-
-```powershell
-$env:KYBER_BYPASS_DOCKER_I_REALLY_KNOW_WHAT_I_AM_DOING="1"
-dart run kyber_cli start_server --offline --server-name "Self Hosted Test" --game-path "D:\Games\STAR WARS Battlefront II\starwarsbattlefrontii.exe" --module-path "$env:APPDATA\Kyber\module" --server-port 25200 --map S5_1/Levels/MP/Geonosis_01/Geonosis_01 --mode HeroesVersusVillains
-```
-
-Client:
+Local status and stop commands, run from the extracted package directory:
 
 ```powershell
-dart run kyber_cli start_game --server-address <public-ip-or-hostname> --server-port 25200
+.\dedicated_runtime\scripts\run-dedicated.ps1 -Action Status -ServerPort 25200
+.\dedicated_runtime\scripts\run-dedicated.ps1 -Action Stop -ServerPort 25200
 ```
 
-One-click local wrappers are available under `scripts/`:
-
-- `start-dedicated-server.cmd`: starts the offline dedicated server.
-- `join-dedicated-server.cmd`: starts a direct-connect client. Pass `-ServerAddress <ip>` for LAN/public targets.
-- `test-dedicated-loopback.cmd`: starts a local dedicated server, waits for `Dedicated server ready`, then starts a local direct-connect client.
-
-The wrappers call `scripts/run-dedicated.ps1` and default to:
-
-- CLI: `CLI/dev_build/cli_bundle/bundle/bin/kyber_cli.exe`
-- Module: `CLI/dev_build/module_runtime`
-- Game: `D:\Games\STAR WARS Battlefront II\starwarsbattlefrontii.exe`
-- Server: `127.0.0.1:25200`
-
-Override values from PowerShell when needed:
-
-```powershell
-.\scripts\run-dedicated.ps1 -Action Join -ServerAddress 192.168.1.25 -ServerPort 25200
-```
-
-For modded one-click Join/Loopback, use `-RawMods <path-to-raw-mods.json>` so the host and client receive the same mod manifest. The one-click Join/Loopback path deliberately rejects `-ModFolder` and collection-directory options because `start_game` does not support those inputs yet.
-
-Required network setup:
-
-- Open inbound UDP `25200` on the host firewall, cloud firewall, and NAT/router.
-- If a custom `--server-port` is used, open that UDP port instead.
-- LAN discovery uses UDP `25249`; public direct join does not require discovery broadcast.
-- Test with `127.0.0.1` first on one machine, then LAN IP, then public IP/DNS. This separates game startup problems from firewall/NAT problems.
-
-Expected server logs:
-
-- `LAN_STAGE[cli.start_server.mode] onlineMode=false`
-- `LAN_STAGE[rpc.launcher.start_server.normalized] onlineMode=0`
-- `LAN_STAGE[engine.mainloop.init] dedicated=1`
-- `LAN_STAGE[dedicated.registration.skip] reason=offline_lan`
-- `LAN_STAGE[dedicated.spawn]`
-- `LAN_STAGE[presence.backend.override] ... dedicated=1 ... runningHosted=0`
-- `LAN_STAGE[server.ctor.bind_mode] isLocalHost=0 dedicated=1`
-- `[Network] Listening on 0.0.0.0:<server-port>`
-- `Dedicated server ready: ... port=<server-port>`
-- `LAN_STAGE[server.player_join.offline]`
-
-Expected client logs:
-
-- `LAN_STAGE[cli.start_game.direct_join.request]`
-- `LAN_STAGE[rpc.launcher.join_server.normalized] onlineMode=0`
-- `LAN_STAGE[client.connect.dispatch] mode=direct`
+Use the configured game port for both commands. The launcher and server must use matching runtime components. Do not distribute game files, logs, access keys or saved user profiles.
 
 ## 2. Self-hosted API and proxy
 

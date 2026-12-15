@@ -7,7 +7,8 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 class WindowHelper {
-  static const Size _initialSize = Size(1400, 700);
+  static const Size _initialSize = Size(1280, 720);
+  static const Size _minimumSize = Size(1100, 650);
   static final completedSetup = Completer<void>();
 
   static Future<void> initializeWindow() async {
@@ -35,7 +36,7 @@ class WindowHelper {
       await windowManager.setBackgroundColor(Colors.transparent);
       await windowManager.setSize(size);
       await windowManager.setBrightness(Brightness.dark);
-      await windowManager.setMinimumSize(_initialSize);
+      await windowManager.setMinimumSize(_minimumSize);
       if (!rememberedWindow) {
         await windowManager.center();
       }
@@ -51,7 +52,8 @@ class WindowHelper {
           await windowManager.setPosition(offset);
         } else {
           Logger('bootstrap').warning(
-            'Remembered window position is not on any screen, centering instead.',
+            'Remembered window position is not on any screen, '
+            'centering instead.',
           );
           await windowManager.center();
           Preferences.windowData.windowX = null;

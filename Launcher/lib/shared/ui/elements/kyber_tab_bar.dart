@@ -24,6 +24,15 @@ class KyberTabBar extends StatefulWidget {
 class _KyberTabBarState extends State<KyberTabBar> {
   int _hoveredIndex = -1;
 
+  void _setHoveredIndex(int index, bool hovered) {
+    final next = hovered
+        ? index
+        : (_hoveredIndex == index ? -1 : _hoveredIndex);
+    if (next != _hoveredIndex) {
+      setState(() => _hoveredIndex = next);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.direction == Axis.vertical) {
@@ -82,7 +91,7 @@ class _KyberTabBarState extends State<KyberTabBar> {
     return ClipRRect(
       borderRadius: BorderRadius.circular(6),
       child: ColoredBox(
-        color: Colors.black.withOpacity(.6),
+        color: Colors.black.withValues(alpha: .6),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -99,62 +108,52 @@ class _KyberTabBarState extends State<KyberTabBar> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Expanded(
-                          child: GestureDetector(
-                            onTap: widget.onChanged != null
-                                ? () => widget.onChanged!(i)
-                                : null,
-                            child: MouseRegion(
-                              onEnter: widget.onChanged != null
-                                  ? (event) => setState(() => _hoveredIndex = i)
-                                  : null,
-                              onExit: widget.onChanged != null
-                                  ? (event) =>
-                                        setState(() => _hoveredIndex = -1)
-                                  : null,
-                              cursor: SystemMouseCursors.click,
-                              child: AnimatedContainer(
-                                decoration: BoxDecoration(
-                                  border: Border(
-                                    left: i == 0
-                                        ? BorderSide(color: color, width: 2)
-                                        : BorderSide.none,
-                                    top: BorderSide(color: color, width: 2),
-                                    bottom: BorderSide(color: color, width: 2),
-                                    right: i == widget.tabs.length - 1
-                                        ? BorderSide(color: color, width: 2)
-                                        : BorderSide.none,
-                                  ),
-                                  borderRadius:
-                                      i == 0 || i == widget.tabs.length - 1
-                                      ? BorderRadius.only(
-                                          topLeft: i == 0
-                                              ? const Radius.circular(6)
-                                              : Radius.zero,
-                                          bottomLeft: i == 0
-                                              ? const Radius.circular(6)
-                                              : Radius.zero,
-                                          topRight: i == widget.tabs.length - 1
-                                              ? const Radius.circular(6)
-                                              : Radius.zero,
-                                          bottomRight:
-                                              i == widget.tabs.length - 1
-                                              ? const Radius.circular(6)
-                                              : Radius.zero,
-                                        )
-                                      : null,
+                          child: ButtonBuilder(
+                            onClick: widget.onChanged == null
+                                ? null
+                                : () => widget.onChanged!(i),
+                            onEvent: (hovered) => _setHoveredIndex(i, hovered),
+                            builder: (context, hovered) => AnimatedContainer(
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  left: i == 0
+                                      ? BorderSide(color: color, width: 2)
+                                      : BorderSide.none,
+                                  top: BorderSide(color: color, width: 2),
+                                  bottom: BorderSide(color: color, width: 2),
+                                  right: i == widget.tabs.length - 1
+                                      ? BorderSide(color: color, width: 2)
+                                      : BorderSide.none,
                                 ),
-                                alignment: Alignment.center,
-                                duration: const Duration(milliseconds: 200),
-                                child: Padding(
-                                  padding: EdgeInsets.zero,
-                                  child: DefaultTextStyle.merge(
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 14,
-                                      height: 1.3,
-                                    ),
-                                    child: widget.tabs.elementAt(i),
+                                borderRadius:
+                                    i == 0 || i == widget.tabs.length - 1
+                                    ? BorderRadius.only(
+                                        topLeft: i == 0
+                                            ? const Radius.circular(6)
+                                            : Radius.zero,
+                                        bottomLeft: i == 0
+                                            ? const Radius.circular(6)
+                                            : Radius.zero,
+                                        topRight: i == widget.tabs.length - 1
+                                            ? const Radius.circular(6)
+                                            : Radius.zero,
+                                        bottomRight: i == widget.tabs.length - 1
+                                            ? const Radius.circular(6)
+                                            : Radius.zero,
+                                      )
+                                    : null,
+                              ),
+                              alignment: Alignment.center,
+                              duration: const Duration(milliseconds: 200),
+                              child: Padding(
+                                padding: EdgeInsets.zero,
+                                child: DefaultTextStyle.merge(
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 14,
+                                    height: 1.3,
                                   ),
+                                  child: widget.tabs.elementAt(i),
                                 ),
                               ),
                             ),

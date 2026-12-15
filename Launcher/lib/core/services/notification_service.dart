@@ -1,3 +1,4 @@
+import 'package:kyber/diagnostics.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
@@ -68,7 +69,7 @@ class NotificationService {
       type: ToastificationType.info,
       style: ToastificationStyle.flat,
       title: Text(
-        message,
+        severity == InfoBarSeverity.error ? safeDiagnostic(message) : message,
         style: const TextStyle(
           color: Colors.white,
           fontSize: 14,

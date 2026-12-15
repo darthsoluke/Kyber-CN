@@ -1,6 +1,6 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:grpc/grpc.dart' hide Server;
 import 'package:kyber/kyber.dart' hide ServerMod;
 import 'package:kyber_collection/kyber_collection.dart';
 import 'package:kyber_launcher/core/routing/app_router.dart';
@@ -11,30 +11,39 @@ import 'package:kyber_launcher/features/kyber/services/server_join_collection_se
 import 'package:kyber_launcher/features/kyber/services/server_join_dispatch_service.dart';
 import 'package:kyber_launcher/features/kyber/services/server_join_plan_service.dart';
 import 'package:kyber_launcher/features/server_browser/helpers/lan_server_helper.dart';
+import 'package:kyber_launcher/features/server_browser/models/direct_mod_sync_manifest.dart';
 import 'package:logging/logging.dart';
 
 class KyberServerHelper {
   static final _logger = Logger('kyber_server_helper');
 
-  static Future<void> joinServer(
+  static Future<bool> joinServer(
     Server server, {
     ModCollectionMetaData? selectedCollection,
+    DirectModSyncManifest? modSyncManifest,
     bool? spectator,
     String? password,
   }) async {
     LanServerHelper.remember(server);
 
     try {
-      final tmpCollection = ServerJoinCollectionService().build(
+      final joinBundle = ServerJoinCollectionService().buildBundle(
         server: server,
         selectedCollection: selectedCollection,
+        modSyncManifest: modSyncManifest,
       );
-      final proxyState = navigatorKey.currentContext!
-          .read<KyberProxyCubit>()
-          .state;
+      final direct =
+          LanServerHelper.isLanServer(server) &&
+          !LanServerHelper.hasApiBackedJoin(server);
       final plan = await ServerJoinPlanService().build(
         server: server,
-        proxies: proxyState.proxies.map((proxy) => proxy.proxy),
+        proxies: direct
+            ? const []
+            : navigatorKey.currentContext!
+                  .read<KyberProxyCubit>()
+                  .state
+                  .proxies
+                  .map((proxy) => proxy.proxy),
         preferredProxyId: Preferences.general.proxy,
         spectator: spectator,
         password: password,
@@ -52,18 +61,16 @@ class KyberServerHelper {
 
       await ServerJoinDispatchService().dispatch(
         plan: plan,
-        collection: tmpCollection,
+        bundle: joinBundle,
+        requireFreshModLoad: modSyncManifest != null && server.mods.isNotEmpty,
       );
-    } on GrpcError catch (e) {
-      _logger.severe('LAN_STAGE[join.error.grpc] message=${e.message}', e);
-      NotificationService.error(
-        message: 'Failed to join server: ${e.message}',
-      );
+      return true;
     } on Object catch (e) {
       _logger.severe('LAN_STAGE[join.error] error=$e', e);
       NotificationService.error(
-        message: 'Failed to join server: $e',
+        message: FailureArea.join.describe(e),
       );
+      return false;
     }
   }
 }

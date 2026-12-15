@@ -6,7 +6,6 @@ $moduleRoot = Split-Path -Parent $PSScriptRoot
 $repoRoot = Split-Path -Parent $moduleRoot
 $stageDir = Join-Path $repoRoot 'artifacts\module'
 $releaseModuleDir = Join-Path $repoRoot 'Launcher\build\windows\x64\runner\Release\module'
-$programDataModuleDir = Join-Path $env:ProgramData 'Kyber\Module'
 
 $kyberDll = Join-Path $moduleRoot 'bazel-bin\Kyber.dll'
 $vivoxDll = Join-Path $moduleRoot 'ThirdParty\vivox\SDK\Libraries\Release\x64\vivoxsdk.dll'
@@ -18,47 +17,6 @@ function Require-File {
 
   if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
     throw "Required file not found: $Path"
-  }
-}
-
-function Copy-IfExists {
-  param(
-    [string] $Source,
-    [string] $Destination
-  )
-
-  if (Test-Path -LiteralPath $Source -PathType Leaf) {
-    Copy-Item -LiteralPath $Source -Destination $Destination -Force
-    return $true
-  }
-
-  return $false
-}
-
-function Expand-FileFromZip {
-  param(
-    [string] $ZipPath,
-    [string] $EntryName,
-    [string] $DestinationPath
-  )
-
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
-  try {
-    $entry = $archive.Entries | Where-Object { $_.FullName -eq $EntryName } | Select-Object -First 1
-    if ($null -eq $entry) {
-      return $false
-    }
-
-    $destinationDir = Split-Path -Parent $DestinationPath
-    if (-not (Test-Path -LiteralPath $destinationDir -PathType Container)) {
-      New-Item -ItemType Directory -Path $destinationDir -Force | Out-Null
-    }
-
-    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $DestinationPath, $true)
-    return $true
-  } finally {
-    $archive.Dispose()
   }
 }
 
@@ -95,61 +53,24 @@ $version = "$major.$minor.$patch$suffix"
 Set-Content -LiteralPath (Join-Path $stageDir 'VERSION') -Value $version -NoNewline
 
 $aggregationPath = Join-Path $stageDir 'VanillaBundleAggregation.kb'
-$zipPath = Join-Path $stageDir 'kyber-module.zip'
-
-if (-not (Test-Path -LiteralPath $aggregationPath -PathType Leaf)) {
-  if (-not (Copy-IfExists -Source (Join-Path $releaseModuleDir 'VanillaBundleAggregation.kb') -Destination $aggregationPath)) {
-    $copied = $false
-    foreach ($zipCandidate in @(
-      (Join-Path $releaseModuleDir 'kyber-module.zip'),
-      (Join-Path $programDataModuleDir 'kyber-module.zip')
-    )) {
-      if (Test-Path -LiteralPath $zipCandidate -PathType Leaf) {
-        $copied = Expand-FileFromZip -ZipPath $zipCandidate -EntryName 'VanillaBundleAggregation.kb' -DestinationPath $aggregationPath
-        if ($copied) {
-          break
-        }
-      }
-    }
-
-    if (-not $copied) {
-      Copy-IfExists -Source (Join-Path $programDataModuleDir 'VanillaBundleAggregation.kb') -Destination $aggregationPath | Out-Null
-    }
+# This file indexes the December 2026 BFII layout. A stale index exits during default_Settings.
+$expectedHash = 'F8BC5BE22972C0D2AB7A5E6C28798A1542BE69CFDA3D101719CC5F54655D298B'
+if (!(Test-Path -LiteralPath $aggregationPath) -or (Get-FileHash -LiteralPath $aggregationPath).Hash -ne $expectedHash) {
+  $archivePath = Join-Path $repoRoot '.toolchains\kyber-depends-20261209.zip'
+  if (!(Test-Path -LiteralPath $archivePath)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $archivePath) | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://s3.kyber.gg/artifacts/kyber-depends.zip' -OutFile $archivePath
   }
-}
-
-Require-File $aggregationPath
-
-$existingZipCandidates = @(
-  (Join-Path $releaseModuleDir 'kyber-module.zip'),
-  (Join-Path $programDataModuleDir 'kyber-module.zip')
-)
-
-$copiedZip = $false
-foreach ($zipCandidate in $existingZipCandidates) {
-  if (Copy-IfExists -Source $zipCandidate -Destination $zipPath) {
-    $copiedZip = $true
-    break
-  }
-}
-
-if (-not $copiedZip) {
   Add-Type -AssemblyName System.IO.Compression.FileSystem
-  $tempZip = Join-Path $env:TEMP "kyber-module-$PID.zip"
-  if (Test-Path -LiteralPath $tempZip -PathType Leaf) {
-    Remove-Item -LiteralPath $tempZip -Force
-  }
-  if (Test-Path -LiteralPath $zipPath -PathType Leaf) {
-    Remove-Item -LiteralPath $zipPath -Force
-  }
-
-  [System.IO.Compression.ZipFile]::CreateFromDirectory(
-    $stageDir,
-    $tempZip,
-    [System.IO.Compression.CompressionLevel]::Optimal,
-    $false
-  )
-  Move-Item -LiteralPath $tempZip -Destination $zipPath -Force
+  $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
+  try {
+    $entry = $archive.GetEntry('VanillaBundleAggregation.kb')
+    if (!$entry) { throw 'Missing BFII bundle index in kyber-depends.zip' }
+    $stream = $entry.Open()
+    try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+    if ($hash -ne $expectedHash) { throw 'Incompatible BFII bundle index. Check the KYBER game build.' }
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $aggregationPath, $true)
+  } finally { $archive.Dispose() }
 }
 
 if (Test-Path -LiteralPath $releaseModuleDir -PathType Container) {
@@ -159,8 +80,7 @@ if (Test-Path -LiteralPath $releaseModuleDir -PathType Container) {
     'vivoxsdk.dll',
     'ca_root.pem',
     'VERSION',
-    'VanillaBundleAggregation.kb',
-    'kyber-module.zip'
+    'VanillaBundleAggregation.kb'
   )) {
     Copy-Item -LiteralPath (Join-Path $stageDir $name) -Destination (Join-Path $releaseModuleDir $name) -Force
   }

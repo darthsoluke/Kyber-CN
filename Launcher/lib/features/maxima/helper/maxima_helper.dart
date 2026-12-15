@@ -253,22 +253,14 @@ class MaximaHelper {
       'dedicated=$dedicatedServerMode offlineDirect=$offlineDirectMode',
     );
     final instanceService = sl.get<MaximaInstanceService>();
-    final runningInstance = instanceService.primaryInstance;
-    if (runningInstance != null) {
-      final runningRole = runningInstance.isDedicated
-          ? 'BFII host server'
-          : 'game client';
-      final requestedRole = dedicatedServerMode
-          ? 'BFII host server'
-          : 'game client';
-      throw StateError(
-        'Battlefront II is already running as a $runningRole. '
-        'This machine can only run one BFII process at a time; stop it before '
-        'starting a $requestedRole. Run the BFII host server on another PC/VPS '
-        'if this computer needs to join as a player.',
-      );
+    if (instanceService.primaryInstance != null) {
+      throw StateError('A game client is already running.');
     }
 
+    if (offlineDirectMode && !dedicatedServerMode) {
+      await maxima.loginFlow();
+      gamePath ??= sl.get<DedicatedHostUserConfigService>().detectGamePath();
+    }
     final kyberService = sl.get<KyberGRPCService>();
     final offlineTokenSource =
         Platform.environment.containsKey(
@@ -360,7 +352,7 @@ class MaximaHelper {
           pass: dedicatedCredentials?.pass,
         )
         .timeout(
-          const Duration(seconds: 90),
+          const Duration(minutes: 8),
           onTimeout: () => throw TimeoutException(
             'Timed out waiting for Maxima to launch the $launchRole. '
             'No starwarsbattlefrontii.exe process was observed before timeout.',
@@ -397,11 +389,7 @@ class MaximaHelper {
       sl.get<KyberGRPCServer>().setInitializeRequest(
         initializeRequest ?? InitializeRequest(),
       );
-      if (dedicatedServerMode) {
-        _logger.info(
-          'LAN_STAGE[maxima.launch.dedicated.inject_immediate] pid=$gamePID',
-        );
-      } else {
+      if (!dedicatedServerMode && !offlineDirectMode) {
         _logger.info(
           'DIRECT_STAGE[maxima.start_game.license.wait] pid=$gamePID',
         );
@@ -427,6 +415,7 @@ class MaximaHelper {
       if (e is AnyhowException) {
         _logger.severe('Failed to inject Kyber into game: ${e.message}');
       }
+      await instanceService.stopInstance(instance);
       rethrow;
     }
 

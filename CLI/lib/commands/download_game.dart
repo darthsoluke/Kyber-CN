@@ -5,9 +5,7 @@ import 'package:kyber_cli/gen/api/maxima.dart';
 import 'package:mason_logger/mason_logger.dart';
 
 class SetupServerCommand extends Command<int> {
-  SetupServerCommand({
-    required Logger logger,
-  }) : _logger = logger {
+  SetupServerCommand({required Logger logger}) : _logger = logger {
     argParser
       ..addOption(
         'download-path',
@@ -45,25 +43,37 @@ class SetupServerCommand extends Command<int> {
     await loginWithToken(token: argResults?['token'] as String);
 
     _logger.info('Starting game download...');
-    final isDownloaded = Completer<void>();
+    final downloadFinished = Completer<void>();
     final message = _logger.progress('Downloading game... (0%)');
     try {
       downloadGame(downloadPath: argResults?['download-path'] as String).listen(
         (event) {
-          final progress = (event.$1 / event.$2) * 100;
-          message.update('Downloading game... (${progress.toStringAsFixed(2)}%)');
+          final progress = event.$2 <= BigInt.zero
+              ? 0
+              : (event.$1 / event.$2) * 100;
+          message.update(
+            'Downloading game... (${progress.toStringAsFixed(2)}%)',
+          );
         },
         onDone: () {
-          isDownloaded.complete();
-          _logger.info('Download complete');
+          if (!downloadFinished.isCompleted) {
+            downloadFinished.complete();
+          }
         },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!downloadFinished.isCompleted) {
+            downloadFinished.completeError(error, stackTrace);
+          }
+        },
+        cancelOnError: true,
       );
 
-      await isDownloaded.future;
+      await downloadFinished.future;
+      message.complete('Download complete');
 
       return ExitCode.success.code;
-    } catch (e, s) {
-      _logger.err('Download failed: $e');
+    } on Object catch (error) {
+      message.fail('Download failed: $error');
       return ExitCode.software.code;
     }
   }

@@ -593,7 +593,7 @@ function Wait-ForReady {
 
 $script:Distro = $Distro
 $script:WslUser = Get-Setting $WslUser @('KYBER_WSL_RUN_USER') 'kyber'
-$script:GamePath = Get-Setting $GamePath @('KYBER_GAME_PATH') 'D:\Games\STAR WARS Battlefront II\starwarsbattlefrontii.exe'
+$script:GamePath = Get-Setting $GamePath @('KYBER_GAME_PATH') ''
 $script:ModulePath = Get-Setting $ModulePath @('KYBER_MODULE_DIR') (Join-Path $Root 'CLI\dev_build\module_runtime')
 $script:EffectiveModulePath = $script:ModulePath
 $script:CliBinPath = Get-Setting $CliBinPath @('KYBER_WSL_CLI_BIN') (Join-Path $Root 'CLI\build\cli\linux_x64\bundle\bin')
@@ -679,6 +679,9 @@ Require-File (Join-Path $script:CliBinPath 'kyber_cli') 'Linux kyber_cli'
 Require-File (Join-Path $script:CliBinPath 'librust_lib.so') 'librust_lib.so'
 Require-File (Join-Path $script:CliBinPath 'maxima-bootstrap') 'maxima-bootstrap'
 Require-File (Join-Path $script:CliBinPath 'wine-helper.exe') 'wine-helper.exe'
+if ([string]::IsNullOrWhiteSpace($script:GamePath)) {
+    throw 'Battlefront II executable is not configured. Pass -GamePath or set KYBER_GAME_PATH.'
+}
 Require-File $script:GamePath 'Battlefront II executable'
 if (!$script:ProvisionLicense) {
     Require-Directory $script:ModulePath 'Kyber module directory'

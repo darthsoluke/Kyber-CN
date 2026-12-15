@@ -1,3 +1,4 @@
+import 'package:kyber/diagnostics.dart';
 import 'dart:io';
 
 import 'package:args/args.dart';
@@ -86,7 +87,8 @@ class KyberCliCommandRunner extends CompletionCommandRunner<int> {
 
       mxLogs.listen((event) {
         final loggerName = event.lbl.isEmpty ? 'root' : event.lbl;
-        final message = '[$loggerName] - ${event.msg}';
+        final safeMessage = safeDiagnostic(event.msg);
+        final message = '[$loggerName] - $safeMessage';
         switch (event.logLevel) {
           case mx.Level.debug:
           case mx.Level.trace:

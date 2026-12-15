@@ -18,6 +18,8 @@
 
 #include <Windows.h>
 #include <condition_variable>
+#include <mutex>
+#include <string>
 
 #define OFFSET_GLOBAL_CLIENT 0x143DCB9D0
 #define OFFSET_GLOBAL_SETTINGS_MANAGER 0x143D11950
@@ -39,6 +41,19 @@ __int64 StreamManagerChatTransmitHk(__int64 inst, __int64 stream, __int64* conte
 __int64 EntryInputStateNetworkMoveMoveWriteHk(__int64 inst, __int64 ghost, __int64 stream);
 __int64 EntryInputStateNetworkMoveMoveReadHk(__int64 inst, __int64 ghost, __int64 stream);
 
+enum class ModLoadingState
+{
+    Initializing,
+    Ready,
+    Failed,
+};
+
+struct ModLoadingStatus
+{
+    ModLoadingState state;
+    std::string error;
+};
+
 class Program
 {
 public:
@@ -52,6 +67,10 @@ public:
     void InitializeGameHooks();
     void InitializeGamePatches();
     void Initialize();
+
+    ModLoadingStatus GetModLoadingStatus() const;
+    void SetModLoadingReady();
+    void SetModLoadingFailed(std::string error);
 
     void* GetSettingsManager()
     {
@@ -94,6 +113,10 @@ public:
     bool m_messageDebugEnabled;
 
 private:
+    mutable std::mutex m_modLoadingMutex;
+    ModLoadingState m_modLoadingState;
+    std::string m_modLoadingError;
+
     std::unique_ptr<API> m_api;
     std::unique_ptr<InterfaceService> m_interface;
 };

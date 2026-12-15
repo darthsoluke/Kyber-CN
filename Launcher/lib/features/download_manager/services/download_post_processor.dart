@@ -1,10 +1,8 @@
-import 'dart:io';
+import 'dart:isolate';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:kyber_launcher/features/download_manager/services/archive_extractor.dart';
 import 'package:kyber_launcher/features/download_manager/services/platform/download_platform_integration.dart';
-import 'package:logging/logging.dart';
-import 'package:path/path.dart';
 
 class DownloadPostProcessor {
   DownloadPostProcessor({
@@ -12,7 +10,6 @@ class DownloadPostProcessor {
   }) : _platformIntegration = platformIntegration;
 
   final DownloadPlatformIntegration? _platformIntegration;
-  final Logger _logger = Logger('download_post_processor');
 
   Future<void> processCompletedDownload(
     TaskStatusUpdate update, {
@@ -22,48 +19,26 @@ class DownloadPostProcessor {
       return;
     }
 
+    final extractor = ArchiveExtractor(basePath: update.task.directory);
+    final filename = update.task.filename;
+    final progress = ReceivePort();
+    final port = progress.sendPort;
+    progress.listen((message) {
+      final (count, total) = message as (int, int);
+      onProgress?.call(count, total);
+    });
     try {
-      _logger.info('Processing completed download: ${update.task.filename}');
-      final sourcePath = join(update.task.directory, update.task.filename);
-      final processingLock = File('$sourcePath.kyber_processing');
-      try {
-        await processingLock.create(exclusive: true);
-      } on FileSystemException {
-        _logger.info(
-          'Skipping duplicate post-processing for ${update.task.filename}',
-        );
-        return;
-      }
-
       await _platformIntegration?.setIndeterminate();
-
-      final extractor = ArchiveExtractor(basePath: update.task.directory);
-
-      if (!extractor.isArchive(update.task.filename)) {
-        _logger.info('File is not an archive, skipping extraction');
-        return;
-      }
-
-      _logger.info('Extracting archive: ${update.task.filename}');
-      final result = await extractor.extract(
-        update.task.filename,
-        onProgress: onProgress,
+      final result = await Isolate.run(
+        () => extractor.extract(
+          filename,
+          onProgress: (count, total) => port.send((count, total)),
+        ),
       );
-
-      if (!result.success) {
-        _logger.warning('Extraction failed: ${result.error}');
-        return;
-      }
-
-      _logger.info('Extraction successful');
-    } catch (e, s) {
-      _logger.severe('Failed to process completed download', e, s);
+      if (!result.success)
+        throw StateError(result.error ?? 'Extraction failed');
     } finally {
-      final sourcePath = join(update.task.directory, update.task.filename);
-      final processingLock = File('$sourcePath.kyber_processing');
-      if (processingLock.existsSync()) {
-        await processingLock.delete();
-      }
+      progress.close();
       await _platformIntegration?.clear();
     }
   }

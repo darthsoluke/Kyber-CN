@@ -1,18 +1,19 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:ui';
 
 import 'package:background_downloader/background_downloader.dart';
-import 'package:dio/dio.dart';
-import 'package:fixnum/fixnum.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_collection/kyber_collection.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/routing/app_router.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
-import 'package:kyber_launcher/core/services/module_version_service.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
+import 'package:kyber_launcher/features/download_manager/models/download_link_type.dart';
 import 'package:kyber_launcher/features/download_manager/models/download_request.dart';
 import 'package:kyber_launcher/features/download_manager/services/archive_extractor.dart'
     show ArchiveExtractor;
@@ -20,16 +21,14 @@ import 'package:kyber_launcher/features/download_manager/services/download_link_
 import 'package:kyber_launcher/features/download_manager/services/download_post_processor.dart';
 import 'package:kyber_launcher/features/download_manager/services/platform/download_platform_integration.dart';
 import 'package:kyber_launcher/features/download_manager/services/platform/windows_taskbar_integration.dart';
+import 'package:kyber_launcher/features/download_manager/services/server_hosted_mod_file_service.dart';
 import 'package:kyber_launcher/features/mods/helper/mod_helper.dart';
 import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:kyber_launcher/features/nexusmods/dialogs/nexusmods_login.dart';
-import 'package:kyber_launcher/features/settings/dialogs/update_dialog.dart';
-import 'package:kyber_launcher/gen/rust/frb_generated.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart';
-import 'package:rhttp/src/rust/frb_generated.dart' as rhttp_frb;
 
 class ProgressUpdate {
   ProgressUpdate(this.extracted, this.total);
@@ -55,27 +54,6 @@ Future<Task?> _onTaskStart(Task task) async {
   }
 
   return task;
-}
-
-@pragma('vm:entry-point')
-Future<void> _onTaskDone(
-  TaskStatusUpdate taskStatusUpdate, [
-  SendPort? sendPort,
-]) async {
-  if (taskStatusUpdate.status != TaskStatus.complete) {
-    return;
-  }
-
-  await rhttp_frb.RustLib.init(forceSameCodegenVersion: false);
-  // `rhttp` still ships FRB 2.11.1 while the launcher bridge is 2.12.0.
-  // Background download callbacks can load both into the same isolate.
-  await MaximaLib.init(forceSameCodegenVersion: false);
-  await DownloadOrchestrator._processCompletedDownloadInIsolate(
-    taskStatusUpdate,
-    (count, total) {
-      sendPort?.send({'extracted': count, 'total': total});
-    },
-  );
 }
 
 @pragma('vm:entry-point')
@@ -108,10 +86,12 @@ class DownloadOrchestrator with ChangeNotifier {
     required DownloadLinkResolver linkResolver,
     required DownloadPlatformIntegration platformIntegration,
   }) : _linkResolver = linkResolver,
-       _platformIntegration = platformIntegration;
+       _platformIntegration = platformIntegration,
+       _serverHostedModFiles = const ServerHostedModFileService();
 
   final DownloadLinkResolver _linkResolver;
   final DownloadPlatformIntegration _platformIntegration;
+  final ServerHostedModFileService _serverHostedModFiles;
   final Logger _logger = Logger('download_orchestrator');
 
   final StreamController<TaskStatusUpdate> _statusUpdates =
@@ -120,6 +100,7 @@ class DownloadOrchestrator with ChangeNotifier {
       StreamController<TaskProgressUpdate>.broadcast();
   final StreamController<ProgressUpdate> _extractionProgressUpdates =
       StreamController<ProgressUpdate>.broadcast();
+  final Set<String> _rejectedServerHostedTasks = {};
 
   Stream<TaskStatusUpdate> get statusUpdates => _statusUpdates.stream;
 
@@ -150,7 +131,6 @@ class DownloadOrchestrator with ChangeNotifier {
       Directory(join(FileHelper.getLauncherDirectory().path, 'Downloads')),
     );
 
-    PluginUtilities.getCallbackHandle(_onTaskDone)?.toRawHandle();
     PluginUtilities.getCallbackHandle(_onBeforeStart)?.toRawHandle();
 
     await FileDownloader().configure(
@@ -158,15 +138,6 @@ class DownloadOrchestrator with ChangeNotifier {
     );
 
     await FileDownloader().ready;
-
-    FileDownloader().receivePort.listen((message) {
-      sl.get<DownloadOrchestrator>()._extractionProgressUpdates.add(
-        ProgressUpdate(
-          (message as Map)['extracted'] as int,
-          message['total'] as int,
-        ),
-      );
-    });
 
     FileDownloader().registerCallbacks(
       taskStatusCallback: orchestrator._taskStatusCallback,
@@ -190,18 +161,29 @@ class DownloadOrchestrator with ChangeNotifier {
       final resolved = await _linkResolver.resolve(request);
       final tasks = await FileDownloader().database.allRecords();
       if (tasks.any(
-        (e) => e.task.url == resolved.url && e.status.isNotFinalState,
+        (record) =>
+            record.status.isNotFinalState &&
+            (record.task.url == resolved.url ||
+                _isSameServerHostedDownload(record.task, request)),
       )) {
         _logger.info('Download already in progress: ${resolved.filename}');
-        return false;
+        return true;
+      }
+
+      final target = await _resolveDownloadTarget(request, resolved.filename);
+      final isServerHosted = request.linkType == DownloadLinkType.serverHosted;
+      final taskFilename = isServerHosted
+          ? _serverHostedModFiles.partialFilename(target.filename)
+          : target.filename;
+      if (isServerHosted) {
+        await _prepareServerHostedDownloadTarget(target, taskFilename);
       }
 
       final result = await FileDownloader().enqueue(
         DownloadTask(
           url: resolved.url,
-          directory:
-              '${Platform.isMacOS ? '/' : ''}${ModService.getBasePath()}',
-          filename: resolved.filename,
+          directory: target.directory,
+          filename: taskFilename,
           displayName: request.displayName,
           updates: Updates.statusAndProgress,
           retries: 1,
@@ -212,13 +194,14 @@ class DownloadOrchestrator with ChangeNotifier {
           options: TaskOptions(
             beforeTaskStart: _onBeforeStart,
             onTaskStart: _onTaskStart,
-            onTaskFinished: _onTaskDone,
           ),
         ),
       );
 
       if (!result) {
-        NotificationService.error(message: 'Failed to queue download');
+        NotificationService.error(
+          message: Localization.current.text('failure.download'),
+        );
         return false;
       }
 
@@ -233,7 +216,7 @@ class DownloadOrchestrator with ChangeNotifier {
         if (!Preferences.nexusMods.isLoggedIn) {
           NotificationService.error(
             title: 'Failed to download mod',
-            message: 'Could not login to NexusMods',
+            message: Localization.current.text('failure.nexus'),
           );
           _logger.severe('Could not prepare download', e, s);
           return false;
@@ -243,7 +226,7 @@ class DownloadOrchestrator with ChangeNotifier {
       } else {
         NotificationService.error(
           title: 'Failed to prepare download',
-          message: e.toString(),
+          message: FailureArea.download.describe(e),
         );
         _logger.severe('Could not prepare download', e, s);
         return false;
@@ -255,7 +238,7 @@ class DownloadOrchestrator with ChangeNotifier {
         s,
       );
       NotificationService.error(
-        message: 'Failed to start download: $e',
+        message: FailureArea.download.describe(e),
       );
       return false;
     }
@@ -303,13 +286,40 @@ class DownloadOrchestrator with ChangeNotifier {
       'Task status update: ${update.task.taskId} - ${update.status}',
     );
 
+    final isFinalStatus =
+        update.status == .canceled ||
+        update.status == .complete ||
+        update.status == .failed;
+    if (isFinalStatus) {
+      _rejectedServerHostedTasks.remove(update.task.taskId);
+    }
+
     if (update.status == .complete) {
-      await _ensurePostProcessed(update);
+      final verified = await _verifyCompletedDownload(update);
+      if (!verified || !await _installDownload(update)) {
+        await FileDownloader().database.deleteRecordWithId(update.task.taskId);
+        await _platformIntegration.clear();
+        _statusUpdates.add(
+          TaskStatusUpdate(
+            update.task,
+            TaskStatus.failed,
+            TaskException('Server Mod verification or installation failed'),
+          ),
+        );
+        notifyListeners();
+        return;
+      }
+
       await sl.isReady<ModService>();
       await sl.get<ModService>().refresh();
 
       await _checkAndCancelDuplicates(update);
     } else if (update.status == .failed) {
+      if (_decodeMetadata(update.task.metaData)?['source'] == 'serverHosted') {
+        await _deleteRejectedDownload(
+          File(join(update.task.directory, update.task.filename)),
+        );
+      }
       await _handleFailedDownload(update);
     } else if (update.status == .running) {
       await _platformIntegration.updateProgress(0);
@@ -326,49 +336,183 @@ class DownloadOrchestrator with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _ensurePostProcessed(TaskStatusUpdate update) async {
+  Future<bool> _installDownload(TaskStatusUpdate update) async {
     final extractor = ArchiveExtractor(basePath: update.task.directory);
-    if (!extractor.isArchive(update.task.filename)) {
-      return;
+    if (!extractor.isArchive(update.task.filename)) return true;
+    try {
+      await DownloadPostProcessor(
+        platformIntegration: _platformIntegration,
+      ).processCompletedDownload(
+        update,
+        onProgress: (current, total) {
+          _extractionProgressUpdates.add(ProgressUpdate(current, total));
+        },
+      );
+      return true;
+    } on Object catch (error, stack) {
+      _logger.warning('Mod installation failed', error, stack);
+      NotificationService.error(message: FailureArea.importMod.describe(error));
+      return false;
+    }
+  }
+
+  Future<bool> _verifyCompletedDownload(TaskStatusUpdate update) async {
+    final metadata = _decodeMetadata(update.task.metaData);
+    final expectedHash = metadata?['sha256']?.toString().trim();
+    final isServerHosted = metadata?['source'] == 'serverHosted';
+    if (expectedHash == null || expectedHash.isEmpty) {
+      if (!isServerHosted) {
+        return true;
+      }
+      _logger.severe(
+        'MOD_SYNC[client.download.verify.missing_hash] '
+        'task=${update.task.taskId}',
+      );
+      NotificationService.error(
+        title: Localization.current.text(
+          'serverBrowser.modVerificationFailed',
+        ),
+        message: Localization.current.text(
+          'serverBrowser.modChecksumMissingMessage',
+        ),
+      );
+      return false;
     }
 
     final sourcePath = join(update.task.directory, update.task.filename);
     final sourceFile = File(sourcePath);
-    final processingLock = File('$sourcePath.kyber_processing');
-
-    for (var attempt = 0; attempt < 10; attempt++) {
-      if (!sourceFile.existsSync()) {
-        return;
-      }
-
-      if (processingLock.existsSync()) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        continue;
-      }
-
-      if (attempt < 3) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        continue;
-      }
-
-      break;
-    }
-
     if (!sourceFile.existsSync()) {
-      return;
+      _logger.severe(
+        'MOD_SYNC[client.download.verify.missing] path=$sourcePath',
+      );
+      NotificationService.error(
+        title: Localization.current.text(
+          'serverBrowser.modVerificationFailed',
+        ),
+        message: Localization.current.text(
+          'serverBrowser.modDownloadedFileMissingMessage',
+          params: {'mod': update.task.displayName},
+        ),
+      );
+      return false;
     }
 
-    _logger.warning(
-      'Archive still exists after completion, running main-isolate post processing for ${update.task.filename}',
+    final expectedSize = switch (metadata?['fileSize']) {
+      final int value => value,
+      final num value => value.toInt(),
+      final Object value => int.tryParse(value.toString()),
+      null => null,
+    };
+    final actualSize = await sourceFile.length();
+    if (isServerHosted &&
+        (expectedSize == null ||
+            expectedSize <= 0 ||
+            actualSize != expectedSize)) {
+      _logger.severe(
+        'MOD_SYNC[client.download.verify.size_failed] '
+        'name=${metadata?['name']} expected=$expectedSize '
+        'actual=$actualSize path=$sourcePath',
+      );
+      await _deleteRejectedDownload(sourceFile);
+      NotificationService.error(
+        title: Localization.current.text(
+          'serverBrowser.modVerificationFailed',
+        ),
+        message: Localization.current.text('failure.hash'),
+      );
+      return false;
+    }
+
+    final actualHash = (await sha256.bind(sourceFile.openRead()).first)
+        .toString();
+    if (actualHash.toLowerCase() != expectedHash.toLowerCase()) {
+      _logger.severe(
+        'MOD_SYNC[client.download.verify.failed] '
+        'name=${metadata?['name']} expected=$expectedHash actual=$actualHash '
+        'path=$sourcePath',
+      );
+      await _deleteRejectedDownload(sourceFile);
+      NotificationService.error(
+        title: Localization.current.text(
+          'serverBrowser.modVerificationFailed',
+        ),
+        message: Localization.current.text(
+          'serverBrowser.modHashMismatchMessage',
+          params: {'mod': update.task.displayName},
+        ),
+      );
+      return false;
+    }
+
+    _logger.info(
+      'MOD_SYNC[client.download.verified] '
+      'name=${metadata?['name']} sha256=$actualHash',
     );
-    final postProcessor = DownloadPostProcessor(
-      platformIntegration: _platformIntegration,
+    if (isServerHosted) {
+      try {
+        await _promoteVerifiedServerHostedDownload(update, metadata!);
+      } on Object catch (error, stackTrace) {
+        _logger.severe(
+          'MOD_SYNC[client.download.promote_failed] path=$sourcePath',
+          error,
+          stackTrace,
+        );
+        await _deleteRejectedDownload(sourceFile);
+        NotificationService.error(
+          title: Localization.current.text(
+            'serverBrowser.modVerificationFailed',
+          ),
+          message: Localization.current.text('failure.import'),
+        );
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _prepareServerHostedDownloadTarget(
+    _DownloadTarget target,
+    String taskFilename,
+  ) async {
+    final finalFile = File(join(target.directory, target.filename));
+    final expectedTaskFilename = _serverHostedModFiles.partialFilename(
+      target.filename,
     );
-    await postProcessor.processCompletedDownload(
-      update,
-      onProgress: (current, total) {
-        _extractionProgressUpdates.add(ProgressUpdate(current, total));
-      },
+    if (taskFilename != expectedTaskFilename) {
+      throw StateError('Invalid server-hosted Mod partial filename.');
+    }
+    final recoveredBackup = await _serverHostedModFiles.prepare(finalFile);
+    if (recoveredBackup) {
+      _logger.warning(
+        'MOD_SYNC[client.download.recovered_backup] path=${finalFile.path}',
+      );
+    }
+  }
+
+  Future<void> _promoteVerifiedServerHostedDownload(
+    TaskStatusUpdate update,
+    Map<String, dynamic> metadata,
+  ) async {
+    final relativePath = metadata['relativePath']?.toString() ?? '';
+    final finalFilename = posix.basename(relativePath.replaceAll(r'\', '/'));
+    final expectedTaskFilename = _serverHostedModFiles.partialFilename(
+      finalFilename,
+    );
+    if (finalFilename.isEmpty || update.task.filename != expectedTaskFilename) {
+      throw StateError(
+        'Server-hosted Mod download target does not match its manifest path.',
+      );
+    }
+
+    final partialFile = File(join(update.task.directory, update.task.filename));
+    final finalFile = File(join(update.task.directory, finalFilename));
+    await _serverHostedModFiles.promote(
+      partialFile: partialFile,
+      finalFile: finalFile,
+    );
+
+    _logger.info(
+      'MOD_SYNC[client.download.promoted] path=${finalFile.path}',
     );
   }
 
@@ -377,11 +521,53 @@ class DownloadOrchestrator with ChangeNotifier {
       'Task progress: ${update.task.taskId} - ${(update.progress * 100).toStringAsFixed(1)}%',
     );
 
+    final metadata = _decodeMetadata(update.task.metaData);
+    if (metadata?['source'] == 'serverHosted') {
+      final declaredSize = int.tryParse(metadata?['fileSize'].toString() ?? '');
+      if (declaredSize == null ||
+          declaredSize <= 0 ||
+          (update.hasExpectedFileSize &&
+              update.expectedFileSize != declaredSize)) {
+        if (_rejectedServerHostedTasks.add(update.task.taskId)) {
+          _logger.severe(
+            'MOD_SYNC[client.download.reject_size] '
+            'task=${update.task.taskId} declared=$declaredSize '
+            'response=${update.expectedFileSize}',
+          );
+          await FileDownloader().cancelTaskWithId(update.task.taskId);
+          await _deleteRejectedDownload(
+            File(join(update.task.directory, update.task.filename)),
+          );
+          NotificationService.error(
+            title: Localization.current.text(
+              'serverBrowser.modVerificationFailed',
+            ),
+            message: Localization.current.text('failure.hash'),
+          );
+        }
+        return;
+      }
+    }
+
     if (update.progress > 0 && update.progress < 1) {
       await _platformIntegration.updateProgress(update.progress);
     }
 
     _progressUpdates.add(update);
+  }
+
+  Future<void> _deleteRejectedDownload(File file) async {
+    try {
+      if (file.existsSync()) {
+        await file.delete();
+      }
+    } on FileSystemException catch (error, stackTrace) {
+      _logger.warning(
+        'MOD_SYNC[client.download.verify.delete_failed] path=${file.path}',
+        error,
+        stackTrace,
+      );
+    }
   }
 
   Future<void> _checkAndCancelDuplicates(TaskStatusUpdate update) async {
@@ -397,21 +583,23 @@ class DownloadOrchestrator with ChangeNotifier {
       if (metadata == null || metadata.isEmpty) {
         continue;
       }
-
-      try {
-        final mod = ServerMod.fromJson(task.task.metaData);
-        _logger.info(
-          'Processing queued download for ${mod.name} (${mod.version})',
-        );
-
-        if (ModHelper.isInstalled(mod.name, mod.version)) {
-          _logger.info(
-            'Mod ${mod.name} is already installed. Skipping download.',
-          );
-          await FileDownloader().cancelTaskWithId(task.task.taskId);
-        }
-      } catch (e) {
+      if (metadata['source'] == 'serverHosted') {
         continue;
+      }
+
+      final name = metadata['name']?.toString();
+      final version = metadata['version']?.toString();
+      if (name == null || name.isEmpty || version == null || version.isEmpty) {
+        continue;
+      }
+
+      _logger.info('Processing queued download for $name ($version)');
+
+      if (ModHelper.isInstalled(name, version)) {
+        _logger.info(
+          'Mod $name is already installed. Skipping download.',
+        );
+        await FileDownloader().cancelTaskWithId(task.task.taskId);
       }
     }
   }
@@ -428,35 +616,18 @@ class DownloadOrchestrator with ChangeNotifier {
           errorDescription.contains('requested range')) {
         await FileDownloader().cancelTaskWithId(update.task.taskId);
         NotificationService.error(
-          message:
-              'Download failed: Link expired. Try starting the download again.',
+          message: Localization.current.text('failure.expired'),
         );
       } else {
         NotificationService.error(
-          message: 'Download failed: $errorDescription',
+          message: FailureArea.download.describe(errorDescription),
         );
       }
     } else {
       NotificationService.error(
-        message: 'Download failed: ${update.task.displayName}',
+        message: Localization.current.text('failure.download'),
       );
     }
-  }
-
-  static Future<void> _processCompletedDownloadInIsolate(
-    TaskStatusUpdate update,
-    ProgressCallback? onProgress,
-  ) async {
-    Logger.root.level = Level.INFO;
-    Logger.root.onRecord.listen((record) {
-      print('[${record.loggerName}] ${record.level.name}: ${record.message}');
-    });
-
-    final postProcessor = DownloadPostProcessor();
-    await postProcessor.processCompletedDownload(
-      update,
-      onProgress: onProgress,
-    );
   }
 
   String _encodeMetadata(Map<String, dynamic>? metadata) {
@@ -465,13 +636,7 @@ class DownloadOrchestrator with ChangeNotifier {
     }
 
     try {
-      final serverMod = ServerMod(
-        name: metadata['name'] as String? ?? '',
-        version: metadata['version'] as String? ?? '',
-        link: metadata['link'] as String? ?? '',
-        fileSize: Int64(metadata['fileSize'] as int? ?? 0),
-      );
-      return serverMod.writeToJson();
+      return jsonEncode(metadata);
     } catch (e) {
       _logger.warning('Failed to encode metadata: $e');
       return '';
@@ -481,6 +646,18 @@ class DownloadOrchestrator with ChangeNotifier {
   Map<String, dynamic>? _decodeMetadata(String metaDataString) {
     if (metaDataString.isEmpty) {
       return null;
+    }
+
+    try {
+      final json = jsonDecode(metaDataString);
+      if (json is Map<String, dynamic>) {
+        return json;
+      }
+      if (json is Map) {
+        return json.map((key, value) => MapEntry(key.toString(), value));
+      }
+    } catch (_) {
+      // Fall through to the legacy protobuf JSON metadata decoder.
     }
 
     try {
@@ -496,10 +673,77 @@ class DownloadOrchestrator with ChangeNotifier {
     }
   }
 
+  Future<_DownloadTarget> _resolveDownloadTarget(
+    DownloadRequest request,
+    String resolvedFilename,
+  ) async {
+    final basePath = ModService.getBasePath();
+    if (request.linkType != DownloadLinkType.serverHosted) {
+      return _DownloadTarget(
+        directory: '${Platform.isMacOS ? '/' : ''}$basePath',
+        filename: resolvedFilename,
+      );
+    }
+
+    final rawRelativePath = request.metadata?['relativePath']?.toString() ?? '';
+    final relativePath = rawRelativePath.replaceAll('\\', '/');
+    final normalized = posix.normalize(relativePath);
+    if (relativePath.isEmpty ||
+        posix.isAbsolute(relativePath) ||
+        windows.isAbsolute(relativePath) ||
+        normalized != relativePath ||
+        normalized == '..' ||
+        normalized.startsWith('../')) {
+      throw ArgumentError.value(
+        rawRelativePath,
+        'relativePath',
+        'Unsafe server-hosted Mod install path',
+      );
+    }
+
+    final segments = posix.split(normalized);
+    if (segments.length < 3 ||
+        segments.first != '.kyber_server_mods' ||
+        !RegExp(r'^mod-[0-9a-f]{32}$').hasMatch(segments[1])) {
+      throw ArgumentError.value(
+        rawRelativePath,
+        'relativePath',
+        'Server-hosted Mods must use the dedicated install namespace',
+      );
+    }
+    final targetPath = joinAll([basePath, ...segments]);
+    final targetDirectory = dirname(targetPath);
+    await Directory(targetDirectory).create(recursive: true);
+    return _DownloadTarget(
+      directory: targetDirectory,
+      filename: basename(targetPath),
+    );
+  }
+
+  bool _isSameServerHostedDownload(Task task, DownloadRequest request) {
+    if (request.linkType != DownloadLinkType.serverHosted) {
+      return false;
+    }
+    final existing = _decodeMetadata(task.metaData);
+    if (existing?['source'] != 'serverHosted') {
+      return false;
+    }
+    return existing?['sha256'] == request.metadata?['sha256'] &&
+        existing?['relativePath'] == request.metadata?['relativePath'];
+  }
+
   @override
   void dispose() {
     _statusUpdates.close();
     _progressUpdates.close();
+    _extractionProgressUpdates.close();
     super.dispose();
   }
+}
+
+class _DownloadTarget {
+  const _DownloadTarget({required this.directory, required this.filename});
+
+  final String directory;
+  final String filename;
 }

@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -42,6 +43,7 @@ class LanServerListCubit extends Cubit<ServerListState> {
   int _page = 1;
   List<Server> _allServers = const <Server>[];
   late Timer _updateTimer;
+  Future<void>? _loadOperation;
   Timer? _queryProbeTimer;
 
   late ServerFilter filter;
@@ -107,8 +109,27 @@ class LanServerListCubit extends Cubit<ServerListState> {
     _emitFilteredResults();
   }
 
-  Future<void> loadServers() async {
-    emit(ServerListLoading(page: _page, pages: state.pages, filter: filter));
+  Future<void> loadServers() {
+    final activeOperation = _loadOperation;
+    if (activeOperation != null) {
+      return activeOperation;
+    }
+
+    late final Future<void> operation;
+    operation = _refreshServers().whenComplete(() {
+      if (identical(_loadOperation, operation)) {
+        _loadOperation = null;
+      }
+    });
+    _loadOperation = operation;
+    return operation;
+  }
+
+  Future<void> _refreshServers() async {
+    final hasLoadedSnapshot = state is ServerListLoaded;
+    if (!hasLoadedSnapshot && state is! ServerListLoading) {
+      emit(ServerListLoading(page: _page, pages: state.pages, filter: filter));
+    }
     _needsUpdate = false;
 
     try {
@@ -120,10 +141,24 @@ class LanServerListCubit extends Cubit<ServerListState> {
         nextServers.add(endpointServer);
       }
       nextServers.addAll(sakuraServers);
+      if (isClosed) {
+        return;
+      }
       _allServers = _mergeServers(nextServers);
       _emitFilteredResults();
-    } on Object catch (error) {
-      emit(ServerListError(error.toString()));
+    } on Object catch (error, stackTrace) {
+      if (isClosed) {
+        return;
+      }
+      if (state is ServerListLoaded) {
+        _logger
+          ..warning(
+            'LAN_STAGE[list.refresh.failed_retaining_snapshot] error=$error',
+          )
+          ..finer(stackTrace.toString());
+        return;
+      }
+      emit(ServerListError(FailureArea.discovery.describe(error)));
     }
   }
 
@@ -151,6 +186,7 @@ class LanServerListCubit extends Cubit<ServerListState> {
           metadataPort: endpoint.metadataPort,
           gamePort: endpoint.gamePort,
           source: endpoint.source,
+          publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
         );
         servers.add(server);
         acceptedEndpoints.add(endpoint);
@@ -194,6 +230,7 @@ class LanServerListCubit extends Cubit<ServerListState> {
           metadataPort: endpoint.metadataPort,
           gamePort: endpoint.gamePort,
           source: endpoint.source,
+          publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
         );
         _logger.info(
           'DIRECT_STAGE[list.query_probe.stored_sakura_accepted] '

@@ -229,7 +229,10 @@ class MaximaCubit extends Cubit<MaximaState> {
     );
   }
 
-  Future<void> requestLogin({bool skipMaximaCheck = false}) async {
+  Future<void> requestLogin({
+    bool skipMaximaCheck = false,
+    bool retryInvalidGrant = true,
+  }) async {
     if (_loggingIn) {
       return Future.error('Already logging in');
     }
@@ -376,12 +379,22 @@ class MaximaCubit extends Cubit<MaximaState> {
           _loggingIn = false;
 
           final authFile = File(
-            "${Platform.environment['UserProfile']}\\AppData\\Roaming\\ArmchairDevelopers\\Maxima\\data\\auth.toml",
+            "${Platform.environment['APPDATA']}\\ArmchairDevelopers\\Maxima\\data\\auth.toml",
           );
-          if (authFile.existsSync()) {
+          if (retryInvalidGrant && authFile.existsSync()) {
             authFile.deleteSync();
-            return requestLogin();
+            return requestLogin(
+              skipMaximaCheck: skipMaximaCheck,
+              retryInvalidGrant: false,
+            );
           }
+          return emit(
+            MaximaState(
+              status: MaximaStatus.error,
+              error: 'EA authorization expired. Sign in again.',
+              servicePlayer: servicePlayer,
+            ),
+          );
         } else if (e.message.contains('Game not owned')) {
           logger.severe('Unknown error... Logging out');
           _loggingIn = false;
@@ -427,8 +440,6 @@ class MaximaCubit extends Cubit<MaximaState> {
     } finally {
       _loggingIn = false;
     }
-
-    return Future.error('Login failed');
   }
 
   Future<void> _checkDebugMaximaFiles() async {

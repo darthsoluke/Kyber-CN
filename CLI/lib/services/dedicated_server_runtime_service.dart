@@ -1,5 +1,5 @@
+import 'package:kyber/diagnostics.dart';
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:grpc/grpc.dart';
@@ -42,8 +42,6 @@ final class DedicatedServerRuntimeService {
 
     int? pid;
     late final int hostPid;
-    final licenseGuard = _BfiiLicenseGuard(logger: _logger);
-    await licenseGuard.repairIfNeeded(reason: 'before BFII process start');
 
     try {
       try {
@@ -53,12 +51,7 @@ final class DedicatedServerRuntimeService {
           credentials: credentials,
         );
         pid = hostPid;
-        await licenseGuard.waitUntilStableAfterProcessStart();
       } catch (e) {
-        await stopDedicatedHostProcesses(
-          logger: _logger,
-          reason: 'BFII host-server process failed before readiness',
-        );
         throw DedicatedServerRuntimeException(
           'Failed to start BFII host-server process: ${_formatStartError(e)}',
         );
@@ -71,11 +64,6 @@ final class DedicatedServerRuntimeService {
       try {
         await injectKyber(pid: hostPid, path: runtimeFiles.kyberModule);
       } catch (e) {
-        await stopDedicatedHostProcesses(
-          logger: _logger,
-          reason:
-              'Kyber injection failed for BFII host-server process $hostPid',
-        );
         throw DedicatedServerRuntimeException(
           'Failed to inject Kyber into BFII host-server process $hostPid: $e',
         );
@@ -94,113 +82,17 @@ final class DedicatedServerRuntimeService {
         interfacePort: interfacePort,
         expectedServerPort: serverPort,
       );
-    } on DedicatedServerRuntimeException {
-      final startedPid = pid;
-      if (startedPid != null) {
-        await stopDedicatedHostProcesses(
-          logger: _logger,
-          reason: 'BFII host-server process $startedPid did not become ready',
-        );
+    } catch (error) {
+      // Never terminate an unrelated game, activation UI or shared EA service.
+      if (pid != null && Platform.isWindows) {
+        Process.killPid(pid);
       }
-      rethrow;
-    } catch (e) {
-      await stopDedicatedHostProcesses(
-        logger: _logger,
-        reason: 'BFII host-server process $pid failed during readiness check',
-      );
+      if (error is DedicatedServerRuntimeException) rethrow;
       throw DedicatedServerRuntimeException(
-        'Dedicated server readiness check failed: $e',
+        'Dedicated server readiness check failed: $error',
       );
     }
-
     return hostPid;
-  }
-
-  static Future<void> stopDedicatedHostProcesses({
-    required Logger logger,
-    required String reason,
-  }) async {
-    if (!Platform.isWindows) {
-      return;
-    }
-
-    logger.info('Stopping BFII host-server runtime after: $reason');
-
-    await _stopMaximaService(logger);
-    for (final imageName in const [
-      'starwarsbattlefrontii.exe',
-      'maxima-bootstrap.exe',
-      'maxima-service.exe',
-      'ActivationUI.exe',
-      'activation.exe',
-    ]) {
-      await _killImage(logger: logger, imageName: imageName);
-    }
-  }
-
-  static Future<void> _stopMaximaService(Logger logger) async {
-    final result = await _runWindowsProcess('sc.exe', [
-      'stop',
-      'MaximaBackgroundService',
-    ]);
-    if (result.exitCode == 0) {
-      logger.info('Requested MaximaBackgroundService stop.');
-      await Future<void>.delayed(const Duration(seconds: 2));
-      return;
-    }
-
-    final output = _processOutput(result);
-    if (!_isExpectedMissingProcessOutput(output)) {
-      logger.warn('MaximaBackgroundService stop returned: $output');
-    }
-  }
-
-  static Future<void> _killImage({
-    required Logger logger,
-    required String imageName,
-  }) async {
-    final result = await _runWindowsProcess('taskkill', [
-      '/F',
-      '/T',
-      '/IM',
-      imageName,
-    ]);
-    if (result.exitCode == 0) {
-      logger.info('Stopped dedicated runtime process image: $imageName');
-      return;
-    }
-    if (result.exitCode == 128) {
-      return;
-    }
-
-    final output = _processOutput(result);
-    if (!_isExpectedMissingProcessOutput(output)) {
-      logger.warn('Failed to stop $imageName: $output');
-    }
-  }
-
-  static Future<ProcessResult> _runWindowsProcess(
-    String executable,
-    List<String> arguments,
-  ) {
-    return Process.run(executable, arguments, runInShell: true);
-  }
-
-  static String _processOutput(ProcessResult result) {
-    return [
-      (result.stdout as String?)?.trim(),
-      (result.stderr as String?)?.trim(),
-    ].whereType<String>().where((line) => line.isNotEmpty).join(' ');
-  }
-
-  static bool _isExpectedMissingProcessOutput(String output) {
-    final lower = output.toLowerCase();
-    return output.isEmpty ||
-        lower.contains('not found') ||
-        lower.contains('no running instance') ||
-        lower.contains('does not exist') ||
-        lower.contains('1060') ||
-        lower.contains('1062');
   }
 
   Future<int> _startDedicatedHostProcess({
@@ -234,7 +126,7 @@ final class DedicatedServerRuntimeService {
   }
 
   String _formatStartError(Object error) {
-    final message = error.toString();
+    final message = safeDiagnostic(error);
     const credentiallessLicenseMarker =
         'credentialless launch requires a valid local license for content';
     if (message.contains(credentiallessLicenseMarker)) {
@@ -371,7 +263,10 @@ final class DedicatedServerRuntimeService {
           common.Empty(),
           options: CallOptions(timeout: const Duration(seconds: 2)),
         );
-        if (state.hasServer() && state.server.hasLevelSetup()) {
+        if (state.hasServer() &&
+            state.server.hasLevelSetup() &&
+            state.server.levelSetup.map.isNotEmpty &&
+            state.server.hasPort()) {
           if (expectedServerPort > 0 &&
               state.server.hasPort() &&
               state.server.port != expectedServerPort) {
@@ -387,9 +282,26 @@ final class DedicatedServerRuntimeService {
             '${state.server.levelSetup.mode} '
             'port=${state.server.port}',
           );
-          await channel.shutdown();
           return;
         }
+      } on GrpcError catch (e) {
+        if (e.code == StatusCode.failedPrecondition) {
+          throw DedicatedServerRuntimeException(
+            'Kyber module initialization failed: ${e.message}',
+          );
+        }
+        if (e.code != StatusCode.unavailable &&
+            e.code != StatusCode.deadlineExceeded) {
+          throw DedicatedServerRuntimeException(
+            'Kyber module readiness check failed: '
+            '${e.message ?? 'gRPC status ${e.code}'}',
+          );
+        }
+        lastError = e;
+      } on TimeoutException catch (e) {
+        lastError = e;
+      } on DedicatedServerRuntimeException {
+        rethrow;
       } catch (e) {
         lastError = e;
       } finally {
@@ -421,289 +333,6 @@ final class DedicatedServerRuntimeService {
     }
 
     return Duration(seconds: seconds);
-  }
-}
-
-final class _BfiiLicenseGuard {
-  _BfiiLicenseGuard({required Logger logger}) : _logger = logger;
-
-  static const _contentId = '1035052';
-  static const _headerLength = 65;
-
-  final Logger _logger;
-  bool _reportedReady = false;
-
-  Future<void> repairIfNeeded({required String reason}) async {
-    if (!Platform.isWindows) {
-      return;
-    }
-
-    final licenseDirectory = _licenseDirectory();
-    if (licenseDirectory == null) {
-      return;
-    }
-
-    final main = File(join(licenseDirectory.path, '$_contentId.dlf'));
-    final cached = File(
-      join(licenseDirectory.path, '${_contentId}_cached.dlf'),
-    );
-
-    if (main.existsSync() && _hasEncodedSignatureHeader(main)) {
-      if (!_reportedReady) {
-        _logger.info('BFII license signature is encoded and ready.');
-        _reportedReady = true;
-      }
-      return;
-    }
-
-    if (main.existsSync()) {
-      final mainBytes = await main.readAsBytes();
-      if (mainBytes.length > _headerLength) {
-        final repairedHeader = _encodeDecodedSignatureHeader(
-          mainBytes.take(_headerLength).toList(growable: false),
-        );
-        if (repairedHeader != null) {
-          await main.writeAsBytes([
-            ...repairedHeader,
-            ...mainBytes.skip(_headerLength),
-          ], flush: true);
-          _reportedReady = true;
-          _logger.info(
-            'Re-encoded BFII license signature header in-place ($reason): '
-            '${main.path}',
-          );
-          return;
-        }
-      }
-    }
-
-    if (!cached.existsSync() || !_hasEncodedSignatureHeader(cached)) {
-      return;
-    }
-
-    final repairedFromCache = await _repairFromCachedHeader(
-      main: main,
-      cached: cached,
-    );
-    if (repairedFromCache) {
-      _reportedReady = true;
-      _logger.info(
-        'Repaired BFII license signature from cached license ($reason): '
-        '${main.path}',
-      );
-      return;
-    }
-
-    if (!_reportedReady) {
-      _logger.warn(
-        'BFII license signature is invalid and cannot be repaired from cache '
-        'without mixing mismatched license bodies: ${main.path}',
-      );
-      _reportedReady = true;
-    }
-  }
-
-  Future<void> waitUntilStableAfterProcessStart() async {
-    if (!Platform.isWindows) {
-      return;
-    }
-
-    final startedAt = DateTime.now();
-    final deadline = startedAt.add(const Duration(seconds: 12));
-    const minimumWait = Duration(milliseconds: 1500);
-    const quietPeriod = Duration(milliseconds: 500);
-    const pollDelay = Duration(milliseconds: 150);
-    Object? lastError;
-
-    while (DateTime.now().isBefore(deadline)) {
-      try {
-        await repairIfNeeded(reason: 'before Kyber injection');
-
-        final main = _mainLicenseFile();
-        if (main != null &&
-            main.existsSync() &&
-            _hasEncodedSignatureHeader(main)) {
-          final now = DateTime.now();
-          final elapsed = now.difference(startedAt);
-          final lastModified = main.lastModifiedSync();
-          final quietFor = now.difference(lastModified);
-          if (elapsed >= minimumWait && quietFor >= quietPeriod) {
-            _logger.info(
-              'BFII license signature is stable before Kyber injection '
-              '(quiet=${quietFor.inMilliseconds}ms).',
-            );
-            return;
-          }
-        }
-      } catch (e) {
-        lastError = e;
-      }
-
-      await Future<void>.delayed(pollDelay);
-    }
-
-    throw DedicatedServerRuntimeException(
-      'BFII license did not become stable before Kyber injection. '
-      'Last error: $lastError',
-    );
-  }
-
-  Directory? _licenseDirectory() {
-    final programData = Platform.environment['ProgramData'];
-    if (programData == null || programData.trim().isEmpty) {
-      return null;
-    }
-
-    final directory = Directory(
-      join(programData, 'Electronic Arts', 'EA Services', 'License'),
-    );
-    return directory.existsSync() ? directory : null;
-  }
-
-  File? _mainLicenseFile() {
-    final licenseDirectory = _licenseDirectory();
-    if (licenseDirectory == null) {
-      return null;
-    }
-
-    return File(join(licenseDirectory.path, '$_contentId.dlf'));
-  }
-
-  bool _hasEncodedSignatureHeader(File file) {
-    RandomAccessFile? handle;
-    try {
-      handle = file.openSync();
-      if (handle.lengthSync() < _headerLength) {
-        return false;
-      }
-
-      return _isValidEncodedSignatureHeader(handle.readSync(_headerLength));
-    } on FileSystemException {
-      return false;
-    } finally {
-      handle?.closeSync();
-    }
-  }
-
-  Future<bool> _repairFromCachedHeader({
-    required File main,
-    required File cached,
-  }) async {
-    final cachedBytes = await cached.readAsBytes();
-    if (cachedBytes.length <= _headerLength ||
-        !_isValidEncodedSignatureHeader(
-          cachedBytes.take(_headerLength).toList(growable: false),
-        )) {
-      return false;
-    }
-
-    if (main.existsSync()) {
-      final mainBytes = await main.readAsBytes();
-      if (mainBytes.length > _headerLength) {
-        final mainBody = mainBytes.skip(_headerLength).toList(growable: false);
-        final cachedBody = cachedBytes
-            .skip(_headerLength)
-            .toList(growable: false);
-        if (!_sameBytes(mainBody, cachedBody)) {
-          return false;
-        }
-      }
-    }
-
-    await main.writeAsBytes(cachedBytes, flush: true);
-    return true;
-  }
-
-  List<int>? _encodeDecodedSignatureHeader(List<int> header) {
-    if (_isValidEncodedSignatureHeader(header)) {
-      return null;
-    }
-
-    final decodedLength = _derSequenceLength(header);
-    if (decodedLength == null) {
-      return null;
-    }
-
-    final decoded = header.take(decodedLength).toList(growable: false);
-    final encoded = ascii.encode(base64.encode(decoded));
-    if (encoded.length > _headerLength) {
-      return null;
-    }
-
-    return [...encoded, ...List<int>.filled(_headerLength - encoded.length, 0)];
-  }
-
-  bool _isValidEncodedSignatureHeader(List<int> header) {
-    if (header.isEmpty || header.first == 0) {
-      return false;
-    }
-
-    var seenPadding = false;
-    final encoded = <int>[];
-    for (final byte in header) {
-      if (byte == 0) {
-        seenPadding = true;
-        continue;
-      }
-
-      if (seenPadding || byte < 32 || byte > 126) {
-        return false;
-      }
-
-      encoded.add(byte);
-    }
-
-    if (encoded.length < 40) {
-      return false;
-    }
-
-    try {
-      final decoded = base64.decode(ascii.decode(encoded));
-      return _derSequenceLength(decoded) == decoded.length;
-    } on FormatException {
-      return false;
-    }
-  }
-
-  int? _derSequenceLength(List<int> bytes) {
-    if (bytes.length < 2 || bytes.first != 0x30) {
-      return null;
-    }
-
-    final lengthByte = bytes[1];
-    if ((lengthByte & 0x80) == 0) {
-      final totalLength = 2 + lengthByte;
-      return totalLength <= bytes.length ? totalLength : null;
-    }
-
-    final lengthByteCount = lengthByte & 0x7f;
-    if (lengthByteCount == 0 ||
-        lengthByteCount > 4 ||
-        bytes.length < 2 + lengthByteCount) {
-      return null;
-    }
-
-    var payloadLength = 0;
-    for (var i = 0; i < lengthByteCount; i++) {
-      payloadLength = (payloadLength << 8) + bytes[2 + i];
-    }
-
-    final totalLength = 2 + lengthByteCount + payloadLength;
-    return totalLength <= bytes.length ? totalLength : null;
-  }
-
-  bool _sameBytes(List<int> left, List<int> right) {
-    if (left.length != right.length) {
-      return false;
-    }
-
-    for (var i = 0; i < left.length; i++) {
-      if (left[i] != right[i]) {
-        return false;
-      }
-    }
-
-    return true;
   }
 }
 

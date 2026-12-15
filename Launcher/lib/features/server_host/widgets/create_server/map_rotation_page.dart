@@ -10,11 +10,10 @@ import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/features/kyber/extensions/map_extension.dart';
 import 'package:kyber_launcher/features/kyber/models/mode.dart';
-import 'package:kyber_launcher/features/kyber/providers/kyber_status_cubit.dart';
 import 'package:kyber_launcher/features/kyber/services/map_helper.dart';
 import 'package:kyber_launcher/features/map_rotation/dialogs/export_rotation_dialog.dart';
-import 'package:kyber_launcher/features/map_rotation/providers/map_rotation_cubit.dart';
 import 'package:kyber_launcher/features/map_rotation/models/map_rotation_entry.dart';
+import 'package:kyber_launcher/features/map_rotation/providers/map_rotation_cubit.dart';
 import 'package:kyber_launcher/features/mods/services/level_declaration_service.dart';
 import 'package:kyber_launcher/features/server_host/providers/host_collection_cubit.dart';
 import 'package:kyber_launcher/features/server_host/providers/host_search_cubit.dart';
@@ -50,7 +49,6 @@ class _MapRotationPageState extends State<MapRotationPage> {
   @override
   Widget build(BuildContext context) {
     final cubit = context.read<MapRotationCubit>();
-    final kyberState = context.watch<KyberStatusCubit>().state;
 
     return BlocListener<MapRotationCubit, MapRotationState>(
       listener: (context, state) => saveRotation(),
@@ -123,62 +121,21 @@ class _MapRotationPageState extends State<MapRotationPage> {
                             }
 
                             final data = await File(file.path!).readAsString();
-
-                            final rotation = <Map<String, String>>[];
-                            try {
-                              try {
-                                final list = List<dynamic>.from(
-                                  jsonDecode(data) as List<dynamic>,
-                                );
-                                for (final entry in list) {
-                                  rotation.add({
-                                    'mode': ?entry['mode'] as String?,
-                                    'map': ?entry['map'] as String?,
-                                  });
-                                }
-
-                                return;
-                              } catch (e) {
-                                print(e);
-                              }
-
-                              // check if data is base64
-                              final decoded = base64.decode(data);
-                              final decodedString = utf8.decode(decoded);
-                              final lines = decodedString.split('\n');
-                              for (final line in lines) {
-                                final parts = line.split(';');
-                                if (parts.length != 2) {
-                                  continue;
-                                }
-                                rotation.add({
-                                  'mode': parts[0],
-                                  'map': parts[1],
-                                });
-                              }
-                            } finally {
-                              if (rotation.isEmpty) {
-                                NotificationService.error(
-                                  message: 'Invalid file format',
-                                );
-                                return;
-                              }
-
-                              final maps = <MapRotationEntry>[];
-                              for (final entry in rotation) {
-                                maps.add(
-                                  MapRotationEntry(
-                                    mode: entry['mode']!,
-                                    map: entry['map']!,
-                                  ),
-                                );
-                              }
-
-                              context.read<MapRotationCubit>().setMaps(maps);
-                              NotificationService.info(
-                                message: 'Map rotation imported',
+                            final rotation = _parseImportedRotation(data);
+                            if (rotation == null) {
+                              NotificationService.error(
+                                message: 'Invalid file format',
                               );
+                              return;
                             }
+                            if (!context.mounted) {
+                              return;
+                            }
+
+                            context.read<MapRotationCubit>().setMaps(rotation);
+                            NotificationService.info(
+                              message: 'Map rotation imported',
+                            );
                           },
                         ),
                         const SizedBox(width: 10),
@@ -209,7 +166,7 @@ class _MapRotationPageState extends State<MapRotationPage> {
                         children: [
                           Expanded(
                             child: ReorderableListView.builder(
-                              onReorder: (oldIndex, newIndex) {
+                              onReorderItem: (oldIndex, newIndex) {
                                 context.read<MapRotationCubit>().moveMap(
                                   oldIndex,
                                   newIndex,
@@ -296,12 +253,69 @@ class _MapRotationPageState extends State<MapRotationPage> {
   }
 
   Future<void> saveRotation() async {
-    mapRotationBox.put(
+    await mapRotationBox.put(
       'current',
       List<MapRotationEntry>.from(
         context.read<MapRotationCubit>().state.maps,
       ),
     );
+  }
+
+  List<MapRotationEntry>? _parseImportedRotation(String data) {
+    Object? decoded;
+    try {
+      decoded = jsonDecode(data);
+    } on FormatException {
+      return _parseLegacyRotation(data);
+    }
+
+    if (decoded is! List<dynamic> || decoded.isEmpty) {
+      return null;
+    }
+
+    final rotation = <MapRotationEntry>[];
+    for (final entry in decoded) {
+      if (entry is! Map<String, dynamic>) {
+        return null;
+      }
+      final mode = entry['mode'];
+      final map = entry['map'];
+      if (mode is! String ||
+          mode.trim().isEmpty ||
+          map is! String ||
+          map.trim().isEmpty) {
+        return null;
+      }
+      rotation.add(MapRotationEntry(mode: mode, map: map));
+    }
+    return rotation;
+  }
+
+  List<MapRotationEntry>? _parseLegacyRotation(String data) {
+    try {
+      final decoded = utf8.decode(base64.decode(data.trim()));
+      final lines = const LineSplitter()
+          .convert(decoded)
+          .where((line) => line.trim().isNotEmpty);
+      final rotation = <MapRotationEntry>[];
+      for (final line in lines) {
+        final parts = line.split(';');
+        if (parts.length != 2 ||
+            parts[0].trim().isEmpty ||
+            parts[1].trim().isEmpty) {
+          return null;
+        }
+        rotation.add(
+          MapRotationEntry(
+            mode: parts[0].trim(),
+            map: parts[1].trim(),
+          ),
+        );
+      }
+      return rotation.isEmpty ? null : rotation;
+    } on FormatException {
+      return null;
+    }
   }
 }
 
@@ -343,7 +357,7 @@ class _ActiveMap extends StatelessWidget {
                   shaderCallback: (rect) {
                     return LinearGradient(
                       colors: [
-                        Colors.black.withOpacity(map == null ? 1 : .3),
+                        Colors.black.withValues(alpha: map == null ? 1 : .3),
                         Colors.transparent,
                       ],
                     ).createShader(
@@ -381,7 +395,9 @@ class _ActiveMap extends StatelessWidget {
                         padding: const EdgeInsets.only(right: 10),
                         child: KyberTooltip(
                           message:
-                              'Custom map not found, this can happen if the map is not part of the current mod collection.\nThis map will be ignored when starting the server.',
+                              'Custom map not found. It may not be part of the '
+                              'current collection.\nThe map will be ignored '
+                              'when starting the server.',
                           child: Icon(
                             mt.Icons.warning_rounded,
                             size: 20,

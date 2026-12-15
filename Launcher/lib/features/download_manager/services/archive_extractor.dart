@@ -2,14 +2,12 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:archive/archive_io.dart';
-import 'package:collection/collection.dart';
 import 'package:kyber_collection/kyber_collection.dart';
 import 'package:kyber_launcher/core/services/unzip_helper.dart';
 import 'package:kyber_launcher/features/download_manager/models/extraction_result.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart';
 import 'package:slugify/slugify.dart';
-import 'package:uuid/uuid.dart';
 
 typedef ProgressCallback = void Function(int current, int total);
 
@@ -21,7 +19,7 @@ class ArchiveExtractor {
 
   bool isArchive(String filename) {
     const archiveExtensions = ['.zip', '.rar', '.7z'];
-    return archiveExtensions.contains(extension(filename));
+    return archiveExtensions.contains(extension(filename).toLowerCase());
   }
 
   Future<ExtractionResult> extract(
@@ -29,6 +27,7 @@ class ArchiveExtractor {
     bool deleteSource = true,
     ProgressCallback? onProgress,
   }) async {
+    Directory? staging;
     try {
       if (!isArchive(filename)) {
         return const ExtractionResult(
@@ -38,15 +37,17 @@ class ArchiveExtractor {
         );
       }
 
-      final tmpDir = await _extractToTemp(
-        filename,
-        deleteSource: deleteSource,
-        onProgress: onProgress,
-      );
-
-      final files = Directory(
-        tmpDir,
-      ).listSync(recursive: true).whereType<File>();
+      final source = isAbsolute(filename) ? filename : join(basePath, filename);
+      staging = await Directory(basePath).createTemp('.kyber-import-');
+      final tmpDir = staging.path;
+      if (extension(source).toLowerCase() == '.zip') {
+        await _extractZip(source, tmpDir, onProgress: onProgress);
+      } else {
+        await UnzipHelper.unrar(File(source), staging, onProgress: onProgress);
+      }
+      final files = staging
+          .listSync(recursive: true, followLinks: false)
+          .whereType<File>();
       if (files.isEmpty) {
         return const ExtractionResult(
           success: false,
@@ -59,11 +60,17 @@ class ArchiveExtractor {
         (e) => e.path.toLowerCase().endsWith('.fbcollection'),
       );
 
-      if (isFrostyCollection) {
-        return await _handleFrostyCollection(tmpDir, files);
-      } else {
-        return await _handleRegularMods(tmpDir, files);
+      final result = isFrostyCollection
+          ? await _handleFrostyCollection(tmpDir, files)
+          : await _handleRegularMods(files);
+      if (result.success && deleteSource) {
+        try {
+          await File(source).delete();
+        } on FileSystemException catch (error) {
+          _logger.warning('Could not remove installed archive', error);
+        }
       }
+      return result;
     } catch (e, s) {
       final errorMessage = 'An error occurred while unpacking the archive: $e';
       _logger.severe('Could not extract $filename', e, s);
@@ -72,39 +79,11 @@ class ArchiveExtractor {
         extractedFiles: [],
         error: errorMessage,
       );
-    }
-  }
-
-  Future<String> _extractToTemp(
-    String filename, {
-    bool deleteSource = true,
-    ProgressCallback? onProgress,
-  }) async {
-    final tmpDir = join(basePath, const Uuid().v4());
-    await Directory(tmpDir).create();
-
-    final filePath = join(basePath, filename);
-
-    if (filename.endsWith('.zip')) {
-      await _extractZip(filePath, tmpDir, onProgress: onProgress);
-    } else {
-      await Future<void>.delayed(const Duration(seconds: 1));
-      await UnzipHelper.unrar(
-        File(filePath),
-        Directory(tmpDir),
-        onProgress: onProgress,
-      );
-    }
-
-    if (deleteSource) {
-      try {
-        await File(filePath).delete();
-      } catch (e) {
-        _logger.warning('Failed to delete source archive $filePath: $e');
+    } finally {
+      if (staging != null && await staging.exists()) {
+        await staging.delete(recursive: true);
       }
     }
-
-    return tmpDir;
   }
 
   Future<void> _extractZip(
@@ -113,10 +92,14 @@ class ArchiveExtractor {
     ProgressCallback? onProgress,
   }) async {
     final countStream = InputFileStream(filePath);
-    final archive = ZipDecoder().decodeStream(countStream);
-    final total = archive.where((entry) => entry.isFile).length;
-    await countStream.close();
-    await archive.clear();
+    final int total;
+    try {
+      final archive = ZipDecoder().decodeStream(countStream);
+      total = archive.where((entry) => entry.isFile).length;
+      await archive.clear();
+    } finally {
+      await countStream.close();
+    }
 
     var extracted = 0;
     await extractFileToDisk(
@@ -139,7 +122,7 @@ class ArchiveExtractor {
   ) async {
     try {
       final collectionFile = files.firstWhere(
-        (e) => e.path.endsWith('.fbcollection'),
+        (e) => e.path.toLowerCase().endsWith('.fbcollection'),
       );
 
       final collection = FrostyCollectionReader(
@@ -147,6 +130,17 @@ class ArchiveExtractor {
         collectionFile.path,
       ).readMod();
 
+      if (collection == null ||
+          collection.mods == null ||
+          collection.mods!.isEmpty) {
+        throw const FormatException('Invalid Frosty collection');
+      }
+      for (final dependency in collection.mods!) {
+        final path = normalize(join(dirname(collectionFile.path), dependency));
+        if (!isWithin(tmpDir, path) || !File(path).existsSync()) {
+          throw const FormatException('Missing collection dependency');
+        }
+      }
       final random = String.fromCharCodes(
         List.generate(8, (index) => Random().nextInt(26) + 97),
       );
@@ -154,7 +148,7 @@ class ArchiveExtractor {
       final newDir = join(
         basePath,
         slugify(
-          '${collection?.details.name} ${collection?.details.version} $random',
+          '${collection.details.name} ${collection.details.version} $random',
         ),
       );
 
@@ -181,11 +175,9 @@ class ArchiveExtractor {
   }
 
   Future<ExtractionResult> _handleRegularMods(
-    String tmpDir,
     Iterable<File> files,
   ) async {
     try {
-      final mainDirFiles = Directory(basePath).listSync();
       final extractedFiles = <String>[];
       final relevantFiles = files.where((file) {
         final lower = file.path.toLowerCase();
@@ -200,37 +192,29 @@ class ArchiveExtractor {
         );
       }
 
+      final pending = <String, File>{};
       for (final file in relevantFiles) {
-        final mod = ModReader(file.openSync(), basename(file.path)).readMod();
-
-        final existingMod = mainDirFiles.firstWhereOrNull(
-          (e) => basename(e.path) == basename(file.path),
-        );
-
-        if (existingMod != null && extension(file.path) != '.dll') {
-          _logger.info(
-            'Mod ${mod?.details.name} ${mod?.details.version} already exists',
-          );
-          continue;
-        } else if (existingMod != null && extension(file.path) == '.dll') {
-          await existingMod.delete();
-          final newPath = join(basePath, basename(file.path));
-          await file.rename(newPath);
-          extractedFiles.add(newPath);
-        } else {
-          final newPath = join(basePath, basename(file.path));
-          await file.rename(newPath);
-          extractedFiles.add(newPath);
+        final name = basename(file.path);
+        final dest = join(basePath, name);
+        if (await File(dest).exists() ||
+            pending.containsKey(dest.toLowerCase())) {
+          throw FileSystemException('Already installed', name);
         }
+        if (extension(name).toLowerCase() == '.fbmod' &&
+            ModReader(file.openSync(), name).readMod() == null) {
+          throw const FormatException('Invalid Frosty Mod file');
+        }
+        pending[dest.toLowerCase()] = file;
       }
-
-      try {
-        await Directory(tmpDir).delete(recursive: true);
-      } catch (e) {
-        _logger.warning('Failed to delete temp directory: $e');
+      for (final file in pending.values) {
+        final dest = join(basePath, basename(file.path));
+        await file.rename(dest);
+        extractedFiles.add(dest);
       }
-
-      final pluginsInstalled = await _extractPlugins(basePath);
+      final pluginsInstalled = await _extractPlugins(
+        basePath,
+        files: extractedFiles,
+      );
 
       return ExtractionResult(
         success: true,
@@ -247,36 +231,29 @@ class ArchiveExtractor {
     }
   }
 
-  Future<int> _extractPlugins(String searchPath) async {
+  Future<int> _extractPlugins(String searchPath, {List<String>? files}) async {
     try {
       final launcherDir = FileHelper.getLauncherDirectory().path;
-      final now = DateTime.now().subtract(const Duration(seconds: 10));
-
-      final pluginFiles = Directory(searchPath)
-          .listSync(recursive: true)
-          .whereType<File>()
-          .where((element) {
-            if (!element.path.endsWith('.dll')) {
-              return false;
-            }
-
-            final stat = element.statSync();
-            return stat.modified.isAfter(now) || stat.changed.isAfter(now);
-          })
+      final candidates = files == null
+          ? Directory(
+              searchPath,
+            ).listSync(recursive: true, followLinks: false).whereType<File>()
+          : files.map(File.new);
+      final pluginFiles = candidates
+          .where((file) => extension(file.path).toLowerCase() == '.dll')
           .toList();
 
       if (pluginFiles.isEmpty) {
         return 0;
       }
 
+      await Directory(join(launcherDir, 'Plugins')).create(recursive: true);
       var installed = 0;
       for (final file in pluginFiles) {
-        final dest = '$launcherDir\\Plugins\\${basename(file.path)}';
-
-        if (File(dest).existsSync()) {
-          await File(dest).delete();
+        final dest = join(launcherDir, 'Plugins', basename(file.path));
+        if (await File(dest).exists()) {
+          throw FileSystemException('Already installed', basename(dest));
         }
-
         await file.copy(dest);
         await file.delete();
         installed++;
@@ -286,7 +263,7 @@ class ArchiveExtractor {
       return installed;
     } catch (e, s) {
       _logger.warning('Failed to extract plugins', e, s);
-      return 0;
+      rethrow;
     }
   }
 }

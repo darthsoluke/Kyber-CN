@@ -1,11 +1,11 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
 import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:flutter_rust_bridge/flutter_rust_bridge.dart';
-import 'package:grpc/grpc.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
@@ -13,10 +13,8 @@ import 'package:kyber_launcher/features/maxima/providers/maxima_cubit.dart';
 import 'package:kyber_launcher/features/patreon/services/patreon_service.dart';
 import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:kyber_launcher/shared/ui/buttons/button.dart';
-import 'package:kyber_launcher/shared/ui/elements/kyber_input.dart';
 import 'package:kyber_launcher/shared/ui/utils/background_blur.dart';
 import 'package:logging/logging.dart';
-import 'package:path/path.dart';
 
 class MaximaLogin extends StatefulWidget {
   const MaximaLogin({super.key});
@@ -146,36 +144,8 @@ class _MaximaLoginState extends State<MaximaLogin> {
       error,
       stackTrace,
     ) {
-      if (error is! PanicException && error! is AnyhowException) return;
-
-      final raw = error is PanicException
-          ? error.message
-          : (error! as AnyhowException).message;
-
-      final message = _mapLoginError(raw);
-
-      return NotificationService.showNotification(
-        title: 'Login failed',
-        message: message,
-        severity: InfoBarSeverity.error,
-      );
+      NotificationService.error(message: FailureArea.login.describe(error));
     });
-  }
-
-  String _mapLoginError(String err) {
-    if (err.contains('unknown variant `NO_SUCH_USER`')) {
-      return 'The specified user does not exist';
-    }
-
-    if (err.contains('InvalidPassword')) {
-      return 'The specified password is incorrect';
-    }
-
-    if (err.contains('failed to find auth code')) {
-      return 'Failed to find auth code. Please try another browser';
-    }
-
-    return err;
   }
 
   void _copyPath() {
@@ -194,7 +164,7 @@ class _MaximaLoginState extends State<MaximaLogin> {
       final code = await PatreonService.requestOAuthLogin();
       if (code == null) {
         NotificationService.error(
-          message: 'No authorization code was received',
+          message: Localization.current.text('failure.linkAccount'),
         );
         return;
       }
@@ -212,15 +182,11 @@ class _MaximaLoginState extends State<MaximaLogin> {
         message: 'You have been successfully authorized as a Patreon member',
       );
     } on Object catch (e, s) {
-      String? message;
-      if (e is GrpcError) message = e.message;
-      if (e is PatreonException) message = e.message;
-
       Logger.root.warning('Failed to authorize Patreon', e, s);
 
       NotificationService.showNotification(
         title: 'Authorization failed',
-        message: message ?? e.toString(),
+        message: Localization.current.text('failure.linkAccount'),
         severity: InfoBarSeverity.error,
       );
     } finally {
@@ -241,11 +207,7 @@ class _MaximaLoginState extends State<MaximaLogin> {
         skipMaximaCheck: true,
       );
     } on Object catch (e, s) {
-      final message = switch (e) {
-        GrpcError() => e.message ?? 'An error occurred',
-        PatreonException() => e.message,
-        _ => e.toString(),
-      };
+      final message = Localization.current.text('failure.linkAccount');
 
       Logger.root.warning('Failed to add to whitelist', e, s);
       NotificationService.error(message: message);
@@ -367,7 +329,10 @@ class _WhitelistRequired extends StatelessWidget {
         Row(
           mainAxisAlignment: .spaceBetween,
           children: [
-            KyberButton(text: 'Log out', onPressed: onLogout),
+            KyberButton(
+              text: context.l10n.text('common.logout'),
+              onPressed: onLogout,
+            ),
             KyberButton(
               text: 'Authorize Patreon',
               onPressed: onAuthorizePatreon,
@@ -408,7 +373,10 @@ class _WhitelistPrompt extends StatelessWidget {
           Row(
             mainAxisAlignment: .spaceBetween,
             children: [
-              KyberButton(text: 'Log out', onPressed: onLogout),
+              KyberButton(
+                text: context.l10n.text('common.logout'),
+                onPressed: onLogout,
+              ),
               KyberButton(
                 text: 'Add to whitelist',
                 onPressed: onAddToWhitelist,
@@ -445,7 +413,12 @@ class _GameNotOwned extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         Row(
-          children: [KyberButton(text: 'Log out', onPressed: onLogout)],
+          children: [
+            KyberButton(
+              text: context.l10n.text('common.logout'),
+              onPressed: onLogout,
+            ),
+          ],
         ),
       ],
     );
@@ -473,61 +446,19 @@ class _MaximaGenericError extends StatelessWidget {
       style: bodyStyle,
       child: Column(
         children: [
-          Builder(
-            builder: (context) {
-              switch (error) {
-                case 'MaximaBackgroundServiceUnavailable':
-                  return const Text(
-                    'Maxima could not reach its local background service on '
-                    '127.0.0.1:13021. This usually means the service was not '
-                    'installed, failed to start, or was blocked by antivirus. '
-                    'Please run the launcher once as administrator and, if '
-                    'needed, add an exception for the launcher and reinstall '
-                    'it.',
-                  );
-                case 'MaximaFailedBackgroundService':
-                  return const Text(
-                    'Maxima failed to start the background service. This is '
-                    'usually caused by an antivirus program blocking the '
-                    'service. Please add an exception for the launcher and '
-                    'reinstall it.',
-                  );
-                case 'MissingMaximaFiles':
-                  return Column(
-                    crossAxisAlignment: .start,
-                    children: [
-                      const Text(
-                        'Some files required to run Maxima are missing. This '
-                        'is usually caused by an antivirus program deleting '
-                        'the files. Please add an exception for the launcher '
-                        'and reinstall it.',
-                      ),
-                      const SizedBox(height: 10),
-                      const Text(
-                        'Please exclude the following folders from your '
-                        "antivirus' real-time protection:",
-                      ),
-                      const SizedBox(height: 5),
-                      KyberInput(
-                        initialValue: dirname(Platform.resolvedExecutable),
-                        disabled: true,
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: .spaceBetween,
-                        children: [
-                          KyberButton(text: 'COPY PATH', onPressed: onCopyPath),
-                        ],
-                      ),
-                    ],
-                  );
-                default:
-                  return Text(error);
-              }
-            },
-          ),
+          Text(FailureArea.login.describe(error)),
+          if (error == 'MissingMaximaFiles')
+            KyberButton(
+              text: context.l10n.text('common.copy'),
+              onPressed: onCopyPath,
+            ),
           Row(
-            children: [KyberButton(text: 'Log out', onPressed: onLogout)],
+            children: [
+              KyberButton(
+                text: context.l10n.text('common.logout'),
+                onPressed: onLogout,
+              ),
+            ],
           ),
         ],
       ),

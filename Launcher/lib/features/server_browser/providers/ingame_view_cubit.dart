@@ -1,9 +1,7 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
-import 'dart:io';
 
-import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:grpc/grpc.dart' hide Server;
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/features/server_browser/helpers/lan_server_helper.dart';
@@ -116,10 +114,7 @@ class IngameViewCubit extends Cubit<IngameViewState> {
           unloadServer();
         },
         onError: (dynamic e, StackTrace s) {
-          NotificationService.showNotification(
-            title: 'Server error',
-            message: 'An error occurred while communicating with the server',
-          );
+          NotificationService.error(message: FailureArea.join.describe(e));
           _logger.severe('Stream error', e, s);
           unloadServer();
         },
@@ -131,43 +126,9 @@ class IngameViewCubit extends Cubit<IngameViewState> {
       );
 
       await Future<void>.delayed(const Duration(seconds: 3));
-    } on WebSocketException catch (e, s) {
-      var error = 'Failed to connect to websocket';
-      switch (e.httpStatusCode ?? 0) {
-        case 401:
-          error = 'Failed to connect to websocket: Unauthorized';
-        case 404:
-          error = 'The specified server was not found';
-      }
-
-      _logger.severe('Failed to connect to websocket', e, s);
-      NotificationService.error(message: error);
-      unloadServer();
-    } on GrpcError catch (e, s) {
-      _logger.severe('Error loading server:', e, s);
-      NotificationService.showNotification(
-        title: 'Server error',
-        message:
-            e.message ??
-            'An error occurred while communicating with the server',
-        severity: InfoBarSeverity.error,
-      );
-      unloadServer();
-    } on SocketException catch (e, s) {
-      _logger.severe('Socket error:', e, s);
-      NotificationService.showNotification(
-        title: 'Server error',
-        message: 'An error occurred while communicating with the server',
-        severity: InfoBarSeverity.error,
-      );
-      unloadServer();
     } on Object catch (e, s) {
-      _logger.severe('Error loading server:', e, s);
-      NotificationService.showNotification(
-        title: 'Server error',
-        message: 'An error occurred while communicating with the server',
-        severity: InfoBarSeverity.error,
-      );
+      _logger.severe('Error loading server', e, s);
+      NotificationService.error(message: FailureArea.join.describe(e));
       unloadServer();
     }
   }

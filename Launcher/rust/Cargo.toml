@@ -7,6 +7,8 @@ edition = "2018"
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
+tempfile = "3"
+ring = "0.17"
 flutter_rust_bridge = { version = "=2.12.0", default-features = false, features = ["anyhow", "user-utils", "dart-opaque", "backtrace", "thread-pool", "rust-async", "uuid"] }
 tokio = { version = "1.36.0", features = ["full", "rt", "rt-multi-thread", "time", "net"] }
 log = "0.4.20"
@@ -17,6 +19,9 @@ anyhow = "1.0.79"
 flutter_logger = "0.6.1"
 tar = "0.4.43"
 zip = { version = "=2.4.2", features = ["deflate"], default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.11.27", features = ["rustls-tls-native-roots"], default-features = false }
 
 [patch.crates-io]
 pelite = { git = 'https://github.com/lifegpc/pelite.git' }

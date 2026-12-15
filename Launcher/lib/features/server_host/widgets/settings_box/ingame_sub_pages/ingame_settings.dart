@@ -34,7 +34,12 @@ class IngameSettings extends StatelessWidget {
                 return KyberTableSwitch(
                   value: field.value,
                   hover: hovered,
-                  onChanged: (value) {},
+                  onChanged: (value) {
+                    field.didChange(value);
+                    context.read<ModerationCubit>().sendCommand(
+                      '/Kyber.EnableShuffleTeams ${value ? '1' : '0'}',
+                    );
+                  },
                 );
               },
             );
@@ -150,7 +155,12 @@ class IngameSettings extends StatelessWidget {
                 return KyberTableSwitch(
                   value: field.value,
                   hover: hovered,
-                  onChanged: (value) {},
+                  onChanged: (value) {
+                    field.didChange(value);
+                    context.read<ModerationCubit>().sendCommand(
+                      '/AutoPlayers.UpdateAI ${value ? '0' : '1'}',
+                    );
+                  },
                 );
               },
             );
@@ -177,7 +187,13 @@ class IngameSettings extends StatelessWidget {
                 return KyberTableSwitch(
                   value: field.value,
                   hover: hovered,
-                  onChanged: (value) {},
+                  onChanged: (value) {
+                    field.didChange(value);
+                    context.read<ModerationCubit>().sendCommand(
+                      '/AutoPlayers.IgnoreHumanPlayers '
+                      '${value ? '1' : '0'}',
+                    );
+                  },
                 );
               },
             );

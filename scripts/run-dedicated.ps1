@@ -43,6 +43,7 @@ $LogDirectory = if (Test-Path -LiteralPath (Join-Path $Root 'CLI') -PathType Con
 $PidFile = Join-Path $LogDirectory 'dedicated_host.pid'
 $LatestStdoutPath = Join-Path $LogDirectory 'latest.stdout.path'
 $LatestStderrPath = Join-Path $LogDirectory 'latest.stderr.path'
+$DedicatedShutdownTimeoutSeconds = 10
 $DefaultCliExe = Join-Path $Root 'cli_bundle\bundle\bin\kyber_cli.exe'
 if (!(Test-Path -LiteralPath $DefaultCliExe -PathType Leaf)) {
     $DefaultCliExe = Join-Path $Root 'CLI\dev_build\cli_bundle\bundle\bin\kyber_cli.exe'
@@ -178,7 +179,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Copy-Item -LiteralPath $Source -Destination $Destination -Force
-'@ | Set-Content -LiteralPath $tempScript -Encoding ascii
+'@ | Set-Content -LiteralPath $tempScript -Encoding UTF8
 
     try {
         $argumentList = @(
@@ -352,129 +353,22 @@ function Get-LastNonEmptyLogLine {
     return ''
 }
 
-function Test-LogLineIsNoise {
-    param([string]$Line)
-
-    if ([string]::IsNullOrWhiteSpace($Line)) {
-        return $true
-    }
-
-    $trimmed = $Line.Trim()
-    if ($trimmed -eq '<asynchronous suspension>') {
-        return $true
-    }
-
-    if ($trimmed -match '^#\d+\s+' -or $trimmed -match '^\s*at\s+') {
-        return $true
-    }
-
-    if ($trimmed -match '^\s*\+\s*(CategoryInfo|FullyQualifiedErrorId)\s*:') {
-        return $true
-    }
-
-    if ($trimmed -match '^~{8,}$') {
-        return $true
-    }
-
-    if ($trimmed -match '^(Stack backtrace|note: run with|See also|Unhandled exception:)$') {
-        return $true
-    }
-
-    return $false
-}
-
-function Get-MeaningfulLogLines {
-    param(
-        [string[]]$Paths,
-        [int]$Tail = 120
-    )
-
-    $result = [System.Collections.Generic.List[string]]::new()
-    foreach ($path in $Paths) {
-        if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
-            continue
-        }
-
-        $lines = Get-Content -LiteralPath $path -Tail $Tail -ErrorAction SilentlyContinue
-        foreach ($line in $lines) {
-            if (Test-LogLineIsNoise $line) {
-                continue
-            }
-
-            $result.Add($line.Trim())
-        }
-    }
-
-    return $result.ToArray()
-}
-
-function Write-StartupFailureDiagnostics {
-    param(
-        [string]$StdoutPath,
-        [string]$StderrPath
-    )
-
-    Write-Host "Startup stdout log: $StdoutPath"
-    Write-Host "Startup stderr log: $StderrPath"
-
-    $stderrLines = Get-MeaningfulLogLines -Paths @($StderrPath) -Tail 160 |
-        Select-Object -Last 16
-    $stdoutLines = Get-MeaningfulLogLines -Paths @($StdoutPath) -Tail 160 |
-        Select-Object -Last 16
-
-    if ($stderrLines) {
-        Write-Host 'Startup stderr tail:'
-        foreach ($line in $stderrLines) {
-            Write-Host "  $line"
-        }
-    }
-
-    if ($stdoutLines) {
-        Write-Host 'Startup stdout tail:'
-        foreach ($line in $stdoutLines) {
-            Write-Host "  $line"
-        }
-    }
-}
-
 function Get-StartupFailureSummary {
-    param(
-        [string]$StdoutPath,
-        [string]$StderrPath
-    )
+    param([string]$StderrPath)
 
-    $rawStderr = if (Test-Path -LiteralPath $StderrPath -PathType Leaf) {
-        Get-Content -LiteralPath $StderrPath -Raw -ErrorAction SilentlyContinue
-    } else {
-        ''
-    }
-    if ($rawStderr -match '<error code="([^"]+)"') {
-        return "EA license request failed: $($Matches[1])"
-    }
-
-    $stderrMeaningful = Get-MeaningfulLogLines -Paths @($StderrPath) -Tail 160
-    if ($stderrMeaningful -and $stderrMeaningful.Count -gt 0) {
-        $selected = $stderrMeaningful | Select-Object -Last 8
-        $oneLine = (($selected -join ' | ') -replace '\s+', ' ').Trim()
-        if ($oneLine.Length -gt 720) {
-            return $oneLine.Substring(0, 720) + '...'
+    if (Test-Path -LiteralPath $StderrPath -PathType Leaf) {
+        $lines = Get-Content -LiteralPath $StderrPath -Tail 100 -Encoding UTF8
+        foreach ($line in $lines) {
+            if ($line -match '\b(EA_LICENSE_(?:CERTIFICATE|NETWORK|HTTP_\d{3}))\b') { return $Matches[1] }
+            if ($line -match 'tls handshake eof|connection reset by peer') { return 'EA_LICENSE_NETWORK' }
+            if ($line -match 'UnknownIssuer|invalid peer certificate') { return 'EA_LICENSE_CERTIFICATE' }
         }
-
-        return $oneLine
-    }
-
-    $stdoutMeaningful = Get-MeaningfulLogLines -Paths @($StdoutPath) -Tail 160
-    if ($stdoutMeaningful -and $stdoutMeaningful.Count -gt 0) {
-        $selected = $stdoutMeaningful | Select-Object -Last 8
-        $oneLine = (($selected -join ' | ') -replace '\s+', ' ').Trim()
-        if ($oneLine.Length -gt 720) {
-            return $oneLine.Substring(0, 720) + '...'
+        $last = $lines | Where-Object { $_ -match '\[error\]' } | Select-Object -Last 1
+        if ($last -and $last -notmatch 'https?://|token|password|machinehash|authorization|nonce|eyJ') {
+            return $last.Substring(0, [Math]::Min($last.Length, 240))
         }
-
-        return $oneLine
     }
-
-    return Get-LastNonEmptyLogLine -Paths @($StdoutPath)
+    return 'Dedicated server process exited before readiness.'
 }
 
 function Get-MaximaServiceBinaryPath {
@@ -514,35 +408,6 @@ function Show-MaximaServicePreflight {
     Write-Host 'Startup will repair the service through Maxima. Accept the Windows UAC prompt, or run Kyber Launcher as Administrator once.'
 }
 
-function Stop-MaximaService {
-    $service = Get-Service -Name 'MaximaBackgroundService' -ErrorAction SilentlyContinue
-    if (!$service -or $service.Status -eq 'Stopped') {
-        Get-Process -Name 'maxima-bootstrap' -ErrorAction SilentlyContinue |
-            Stop-Process -Force -ErrorAction SilentlyContinue
-        Get-Process -Name 'maxima-service' -ErrorAction SilentlyContinue |
-            Stop-Process -Force -ErrorAction SilentlyContinue
-        return
-    }
-
-    Write-Host 'Stopping Maxima background service...'
-    & sc.exe stop MaximaBackgroundService | Out-Null
-    $deadline = (Get-Date).AddSeconds(12)
-    do {
-        Start-Sleep -Milliseconds 500
-        $service.Refresh()
-        if ($service.Status -eq 'Stopped') {
-            Get-Process -Name 'maxima-bootstrap' -ErrorAction SilentlyContinue |
-                Stop-Process -Force -ErrorAction SilentlyContinue
-            Get-Process -Name 'maxima-service' -ErrorAction SilentlyContinue |
-                Stop-Process -Force -ErrorAction SilentlyContinue
-            Write-Host 'Maxima background service: stopped'
-            return
-        }
-    } while ((Get-Date) -lt $deadline)
-
-    Write-Host 'Maxima background service is still stopping; Windows may release it shortly.' -ForegroundColor Yellow
-}
-
 function Exit-WithError {
     param([string]$Message)
 
@@ -550,59 +415,23 @@ function Exit-WithError {
     exit 1
 }
 
-function Get-ExistingDedicatedServerProcess {
-    param([int]$Port)
-
-    try {
-        $endpoint = Get-NetUDPEndpoint -ErrorAction Stop |
-            Where-Object { $_.LocalPort -eq $Port } |
-            Select-Object -First 1
-    } catch {
-        return $null
-    }
-
-    if (!$endpoint) {
-        return $null
-    }
-
-    $process = Get-Process -Id $endpoint.OwningProcess -ErrorAction SilentlyContinue
-    if ($process -and $process.ProcessName -eq 'starwarsbattlefrontii') {
-        return $process
-    }
-
-    return $null
-}
-
-function Get-PidFileProcess {
-    if (!(Test-Path -LiteralPath $PidFile -PathType Leaf)) {
-        return $null
-    }
-
-    $rawPid = (Get-Content -LiteralPath $PidFile -Raw -ErrorAction SilentlyContinue).Trim()
-    $pidValue = 0
-    if (![int]::TryParse($rawPid, [ref]$pidValue) -or $pidValue -le 0) {
-        Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
-        return $null
-    }
-
-    $process = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
-    if (!$process) {
-        Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
-        return $null
-    }
-
-    return $process
+function Get-InstanceProcess {
+    param([int]$Port, [string]$Role)
+    if (!(Test-Path -LiteralPath $PidFile -PathType Leaf)) { return }
+    $marker = Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($marker.schema -ne 'kyber_dedicated_pid_v2' -or $marker.port -ne $Port) { return }
+    $identity = $marker.$Role
+    if (!$identity -or !$identity.StartTimeUtc -or !$identity.ExecutablePath) { return }
+    $process = Get-Process -Id $identity.Id -ErrorAction SilentlyContinue
+    if ($process -and (Test-DedicatedProcessIdentity $process $identity)) { return $process }
 }
 
 function Get-DedicatedServerProcess {
     param([int]$Port)
-
-    $endpointProcess = Get-ExistingDedicatedServerProcess -Port $Port
-    if ($endpointProcess) {
-        return $endpointProcess
-    }
-
-    return Get-PidFileProcess
+    $game = Get-InstanceProcess $Port 'game'
+    if (!$game -or !(Get-InstanceProcess $Port 'cli')) { return }
+    $listener = Get-NetUDPEndpoint -LocalPort $Port -OwningProcess $game.Id -ErrorAction SilentlyContinue
+    if ($listener) { return $game }
 }
 
 function Get-ProcessPathSafe {
@@ -613,6 +442,23 @@ function Get-ProcessPathSafe {
     } catch {
         return ''
     }
+}
+
+function Write-DedicatedPidMarker {
+    param([System.Diagnostics.Process]$Process, [int]$Port, [System.Diagnostics.Process]$Game)
+    $cliIdentity = New-DedicatedProcessIdentity $Process
+    $cliIdentity.ExecutablePath = $CliExe
+    $gameIdentity = $null
+    if ($Game) { $gameIdentity = New-DedicatedProcessIdentity $Game }
+    $marker = [ordered]@{
+        schema = 'kyber_dedicated_pid_v2'
+        cli = $cliIdentity
+        game = $gameIdentity
+        port = $Port
+        modSync = ($env:KYBER_SERVER_MOD_SYNC_ENABLED -eq '1')
+    }
+    $marker | ConvertTo-Json -Compress | Set-Content -LiteralPath "$PidFile.$PID" -Encoding UTF8
+    Move-Item -LiteralPath "$PidFile.$PID" -Destination $PidFile -Force
 }
 
 function Format-ProcessSummary {
@@ -626,80 +472,108 @@ function Format-ProcessSummary {
     return "PID=$($Process.Id) name=$($Process.ProcessName) path=$path"
 }
 
-function Get-KnownDedicatedProcessIds {
+function Get-OwnedDedicatedProcesses {
     param([int]$Port)
-
-    $ids = @()
-    $endpointProcess = Get-ExistingDedicatedServerProcess -Port $Port
-    if ($endpointProcess) {
-        $ids += $endpointProcess.Id
-    }
-
-    $pidProcess = Get-PidFileProcess
-    if ($pidProcess) {
-        $ids += $pidProcess.Id
-    }
-
-    return @($ids | Select-Object -Unique)
+    Get-InstanceProcess $Port 'game'
+    Get-InstanceProcess $Port 'cli'
 }
 
-function Get-OrphanedDedicatedProcesses {
-    param([int]$Port)
+function New-DedicatedProcessIdentity {
+    param([System.Diagnostics.Process]$Process)
 
-    $knownIds = @(Get-KnownDedicatedProcessIds -Port $Port)
-    $byId = @{}
-    $candidates = @(
-        Get-Process -Name 'starwarsbattlefrontii', 'ActivationUI', 'activation', 'kyber_cli', 'maxima-bootstrap' -ErrorAction SilentlyContinue
+    $startTimeUtc = $null
+    try {
+        $startTimeUtc = $Process.StartTime.ToUniversalTime().ToString('o')
+    } catch {
+        # Name and path checks still prevent an unrelated process from matching in normal cases.
+    }
+
+    return [pscustomobject]@{
+        Id = $Process.Id
+        ProcessName = $Process.ProcessName
+        ExecutablePath = Get-ProcessPathSafe -Process $Process
+        StartTimeUtc = $startTimeUtc
+    }
+}
+
+function Test-DedicatedProcessIdentity {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [psobject]$Identity
     )
 
-    foreach ($process in $candidates) {
-        if (!$process) {
-            continue
-        }
+    if ($Process.ProcessName -ne [string]$Identity.ProcessName) {
+        return $false
+    }
 
-        if ($knownIds -contains $process.Id) {
-            continue
+    if ($null -ne $Identity.StartTimeUtc) {
+        try {
+            $actualStart = $Process.StartTime.ToUniversalTime()
+            if ([Math]::Abs(($actualStart - ([DateTime]$Identity.StartTimeUtc).ToUniversalTime()).TotalSeconds) -gt 2) {
+                return $false
+            }
+        } catch {
+            return $false
         }
+    }
 
-        $byId[$process.Id] = $process
+    $expectedPath = [string]$Identity.ExecutablePath
+    $actualPath = Get-ProcessPathSafe -Process $Process
+    if ([string]::IsNullOrWhiteSpace($expectedPath) -or [string]::IsNullOrWhiteSpace($actualPath)) { return $false }
+    if (
+        !([IO.Path]::GetFullPath($expectedPath)).Equals([IO.Path]::GetFullPath($actualPath), [StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+
+    return $true
+}
+
+function Get-RemainingDedicatedShutdownProcesses {
+    param(
+        [int]$Port,
+        [object[]]$TrackedProcesses
+    )
+
+    $byId = @{}
+    foreach ($identity in $TrackedProcesses) {
+        $process = Get-Process -Id ([int]$identity.Id) -ErrorAction SilentlyContinue
+        if ($process -and (Test-DedicatedProcessIdentity -Process $process -Identity $identity)) {
+            $byId[$process.Id] = $process
+        }
+    }
+
+    foreach ($process in @(Get-OwnedDedicatedProcesses -Port $Port)) {
+        if ($process) {
+            $byId[$process.Id] = $process
+        }
     }
 
     return @($byId.Values | Sort-Object Id)
 }
 
-function Show-DedicatedProcessInventory {
-    param([int]$Port)
-
-    $orphans = @(Get-OrphanedDedicatedProcesses -Port $Port)
-    if ($orphans.Count -eq 0) {
-        Write-Host 'Orphan scan: no orphaned BFII/Kyber dedicated helper processes found.'
-        return
-    }
-
-    Write-Host "Orphan scan: found $($orphans.Count) orphaned BFII/Kyber dedicated helper process(es)." -ForegroundColor Yellow
-    foreach ($process in $orphans) {
-        Write-Host ("  " + (Format-ProcessSummary -Process $process))
-    }
-    Write-Host 'Run -Action Cleanup to stop these processes before starting a new host.'
-}
-
-function Stop-OrphanedDedicatedProcesses {
+function Wait-ForDedicatedShutdown {
     param(
         [int]$Port,
-        [string]$Reason = 'manual cleanup'
+        [object[]]$TrackedProcesses,
+        [int]$TimeoutSeconds
     )
 
-    $orphans = @(Get-OrphanedDedicatedProcesses -Port $Port)
-    if ($orphans.Count -eq 0) {
-        Write-Host 'No orphaned BFII/Kyber dedicated helper processes found.'
-        return
-    }
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        $remaining = @(
+            Get-RemainingDedicatedShutdownProcesses `
+                -Port $Port `
+                -TrackedProcesses $TrackedProcesses
+        )
+        if ($remaining.Count -eq 0) {
+            return @()
+        }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            return $remaining
+        }
 
-    Write-Host "Stopping $($orphans.Count) orphaned BFII/Kyber dedicated helper process(es): $Reason"
-    foreach ($process in $orphans) {
-        Write-Host ("Stopping orphaned process: " + (Format-ProcessSummary -Process $process))
-        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-    }
+        Start-Sleep -Milliseconds 250
+    } while ($true)
 }
 
 function Show-DedicatedStatus {
@@ -709,11 +583,12 @@ function Show-DedicatedStatus {
     if ($process) {
         Write-Host "Dedicated host process: running (PID: $($process.Id), name: $($process.ProcessName))"
         Write-Host "Server UDP port: $Port"
+        $record = Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($record.modSync) { Write-Host 'Mod sync: enabled' }
     } else {
         Write-Host 'Dedicated host process: not running'
     }
 
-    Show-DedicatedProcessInventory -Port $Port
 
     if (Test-Path -LiteralPath $LatestStdoutPath -PathType Leaf) {
         Write-Host "stdout: $((Get-Content -LiteralPath $LatestStdoutPath -Raw).Trim())"
@@ -724,25 +599,50 @@ function Show-DedicatedStatus {
 }
 
 function Stop-DedicatedServer {
-    param([int]$Port)
+    param(
+        [int]$Port,
+        [int]$TimeoutSeconds = $DedicatedShutdownTimeoutSeconds
+    )
 
-    $process = Get-DedicatedServerProcess -Port $Port
-    if (!$process) {
-        Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
-        Stop-OrphanedDedicatedProcesses -Port $Port -Reason 'dedicated stop requested'
-        Stop-MaximaService
-        Write-Host 'Dedicated host process: not running'
-        return
+    $ownedProcesses = @(Get-OwnedDedicatedProcesses -Port $Port)
+    if (!$ownedProcesses.Count) { return $true }
+    $hadDedicatedProcess = $ownedProcesses.Count -gt 0
+    $shutdownProcesses = @{}
+    foreach ($process in $ownedProcesses) {
+        $shutdownProcesses[$process.Id] = $process
+    }
+    $trackedProcesses = @(
+        foreach ($process in $shutdownProcesses.Values) {
+            New-DedicatedProcessIdentity -Process $process
+        }
+    )
+
+    foreach ($process in $ownedProcesses) {
+        Write-Host ("Stopping owned dedicated process: " + (Format-ProcessSummary -Process $process))
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
     }
 
-    Write-Host "Stopping dedicated host process PID=$($process.Id)..."
-    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-    Get-Process -Name 'starwarsbattlefrontii', 'ActivationUI', 'activation' -ErrorAction SilentlyContinue |
-        Stop-Process -Force -ErrorAction SilentlyContinue
+    $remaining = @(
+        Wait-ForDedicatedShutdown `
+            -Port $Port `
+            -TrackedProcesses $trackedProcesses `
+            -TimeoutSeconds $TimeoutSeconds
+    )
+    if ($remaining.Count -gt 0) {
+        Write-Host "ERROR: Dedicated shutdown timed out after $TimeoutSeconds seconds; owned process(es) remain:" -ForegroundColor Red
+        foreach ($process in $remaining) {
+            Write-Host ("  " + (Format-ProcessSummary -Process $process)) -ForegroundColor Red
+        }
+        return $false
+    }
+
     Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
-    Stop-OrphanedDedicatedProcesses -Port $Port -Reason 'dedicated stop requested'
-    Stop-MaximaService
-    Write-Host 'Dedicated host process: stopped'
+    if ($hadDedicatedProcess) {
+        Write-Host 'Dedicated host process: stopped'
+    } else {
+        Write-Host 'Dedicated host process: not running'
+    }
+    return $true
 }
 
 function Stop-StartupProcesses {
@@ -752,18 +652,14 @@ function Stop-StartupProcesses {
     )
 
     if ($HelperProcess -and !$HelperProcess.HasExited) {
-        Stop-Process -Id $HelperProcess.Id -Force -ErrorAction SilentlyContinue
+        Stop-Process -InputObject $HelperProcess -Force -ErrorAction Stop
+        if (!$HelperProcess.WaitForExit(5000)) { throw 'Dedicated CLI did not terminate.' }
     }
-
-    $dedicatedProcess = Get-DedicatedServerProcess -Port $Port
-    if ($dedicatedProcess) {
-        Stop-Process -Id $dedicatedProcess.Id -Force -ErrorAction SilentlyContinue
+    $owned = Get-InstanceProcess $Port 'game'
+    if ($owned) {
+        Stop-Process -InputObject $owned -Force -ErrorAction Stop
+        if (!$owned.WaitForExit(5000)) { throw 'Dedicated game did not terminate.' }
     }
-
-    Get-Process -Name 'starwarsbattlefrontii', 'ActivationUI', 'activation' -ErrorAction SilentlyContinue |
-        Stop-Process -Force -ErrorAction SilentlyContinue
-    Stop-OrphanedDedicatedProcesses -Port $Port -Reason 'startup failed'
-    Stop-MaximaService
     Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
 }
 
@@ -781,27 +677,19 @@ function Get-HostJoinAddresses {
     }
 }
 
-function Ensure-FirewallRule {
-    param([int]$Port)
-
-    $ruleName = "Kyber Dedicated UDP $Port"
+function Ensure-LanRule {
+    param([string]$Program, [string]$Protocol, [int]$Port)
+    $name = "KyberCN LAN $Protocol $Port"
     try {
-        $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
-        if ($existing) {
-            Write-Host "Firewall rule already exists: $ruleName"
-            return
-        }
-
-        New-NetFirewallRule `
-            -DisplayName $ruleName `
-            -Direction Inbound `
-            -Action Allow `
-            -Protocol UDP `
-            -LocalPort $Port `
-            -Profile Private,Domain,Public | Out-Null
-        Write-Host "Created firewall rule: $ruleName"
+        $existing = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue |
+            Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
+            Where-Object { $_.Program -eq $Program }
+        if ($existing) { return }
+        New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow `
+            -Program $Program -Protocol $Protocol -LocalPort $Port `
+            -Profile Private,Domain -RemoteAddress LocalSubnet | Out-Null
     } catch {
-        Write-Host "Firewall rule was not created. Run PowerShell as Administrator or open inbound UDP $Port manually." -ForegroundColor Yellow
+        Write-Warning "Allow $Program on private networks for LAN play ($Protocol $Port)."
     }
 }
 
@@ -812,25 +700,19 @@ function Assert-NoInitialGameProcess {
         [bool]$AllowCleanup
     )
 
-    $existing = Get-Process -Name 'starwarsbattlefrontii' -ErrorAction SilentlyContinue
+    $existing = Get-Process -Name 'starwarsbattlefrontii','kyber_starwarsbattlefrontii' -ErrorAction SilentlyContinue
     if (!$existing) {
         return
     }
 
-    if ($AllowCleanup) {
-        $ids = ($existing | Select-Object -ExpandProperty Id) -join ', '
-        Write-Host "Found existing Battlefront II process before $RequestedRole startup (PID: $ids). Cleaning orphaned host/client state first." -ForegroundColor Yellow
-        Stop-OrphanedDedicatedProcesses -Port $Port -Reason "pre-start $RequestedRole cleanup"
-        $remaining = Get-Process -Name 'starwarsbattlefrontii' -ErrorAction SilentlyContinue
-        if (!$remaining) {
+    if ($RequestedRole -eq 'player client' -and $ServerAddress -in @('localhost','127.0.0.1')) {
+        $localHostProcess = Get-DedicatedServerProcess $Port
+        if ($localHostProcess -and @($existing).Count -eq 1 -and $localHostProcess.Id -eq $existing.Id) {
+            if ($ClientInterfacePort -eq $ServerInterfacePort) { throw 'The client and server require distinct control ports.' }
             return
         }
-
-        $existing = $remaining
     }
-
-    $ids = ($existing | Select-Object -ExpandProperty Id) -join ', '
-    Exit-WithError "Battlefront II is already running (PID: $ids). This machine can only run one BFII process at a time. Stop it before starting the $RequestedRole here, or run -Action Cleanup first. If this machine needs to join as a player, run the dedicated server on another PC/VPS."
+    Exit-WithError "Battlefront II is already running. Close the other player or use the room panel to join the local host."
 }
 
 function Configure-CliRuntime {
@@ -855,7 +737,7 @@ function Invoke-KyberCli {
 
     Push-Location $script:CliBinDirectory
     try {
-        & $script:CliExe @Arguments
+        & $script:CliExe @Arguments | Out-Host
         return $LASTEXITCODE
     } finally {
         Pop-Location
@@ -917,6 +799,7 @@ function Wait-ForDedicatedReady {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $lastProgress = Get-Date
     $lastLogChange = Get-Date
+    $game = $null
     $lastLogBytes = -1
     $logPaths = @($StdoutPath, $StderrPath)
     while ((Get-Date) -lt $deadline) {
@@ -927,9 +810,7 @@ function Wait-ForDedicatedReady {
         }
 
         if ($Process.HasExited) {
-            $summary = Get-StartupFailureSummary -StdoutPath $StdoutPath -StderrPath $StderrPath
-            Write-StartupFailureDiagnostics -StdoutPath $StdoutPath -StderrPath $StderrPath
-            throw "Dedicated server process exited before readiness. Last error: $summary. See $StdoutPath and $StderrPath."
+            throw (Get-StartupFailureSummary -StderrPath $StderrPath)
         }
 
         $currentLogBytes = Get-LogByteCount -Paths $logPaths
@@ -944,8 +825,7 @@ function Wait-ForDedicatedReady {
                 throw "Maxima service installation stalled for $StallTimeoutSeconds seconds. Accept the Windows UAC prompt, run Kyber Launcher as Administrator once, or stop the stale MaximaBackgroundService before retrying. See $StdoutPath and $StderrPath."
             }
 
-            Write-StartupFailureDiagnostics -StdoutPath $StdoutPath -StderrPath $StderrPath
-            throw "Dedicated server startup stalled for $StallTimeoutSeconds seconds with no new log output. Last log line: $lastLine. See $StdoutPath and $StderrPath."
+            throw "Dedicated server startup stalled for $StallTimeoutSeconds seconds with no new log output. See $StdoutPath and $StderrPath."
         }
 
         if (!(Test-Path -LiteralPath $StdoutPath)) {
@@ -953,7 +833,23 @@ function Wait-ForDedicatedReady {
         }
 
         $content = Get-Content -LiteralPath $StdoutPath -Raw -ErrorAction SilentlyContinue
-        if ($content -match 'Dedicated server ready:') {
+        if ($content -match '(?:BFII launch pending LSX, PID|BFII host-server process started with PID): (\d+)' -and !$game) {
+            $game = Get-Process -Id ([int]$Matches[1]) -ErrorAction Stop
+            if ($game.ProcessName -ne 'kyber_starwarsbattlefrontii' -or $game.StartTime -lt $Process.StartTime) {
+                throw 'Unexpected BFII process identity.'
+            }
+            Write-DedicatedPidMarker -Process $Process -Port $ServerPort -Game $game
+        }
+        if ($env:KYBER_CANCEL_FILE -and (Test-Path -LiteralPath $env:KYBER_CANCEL_FILE)) {
+            # If Maxima is spawning BFII, wait for the matching PID before releasing the CLI.
+            if ($game -or $content -notmatch 'Initiating game launch with') { throw 'Dedicated startup cancelled.' }
+        }
+        if ($game -and $game.HasExited) { throw 'Game process exited before readiness.' }
+        if ($game -and (Get-Process -Name ActivationUI -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Error' })) {
+            $activation = Get-CimInstance Win32_Process -Filter "Name='ActivationUI.exe' AND ParentProcessId=$($game.Id)"
+            if ($activation) { throw 'EA activation failed. Check the EA error dialog and repair the game in the EA app.' }
+        }
+        if ($content -match 'Dedicated server ready:' -and (Get-DedicatedServerProcess $ServerPort)) {
             return
         }
 
@@ -970,7 +866,6 @@ function Wait-ForDedicatedReady {
         }
     }
 
-    Write-StartupFailureDiagnostics -StdoutPath $StdoutPath -StderrPath $StderrPath
     throw "Dedicated server was not ready after $TimeoutSeconds seconds. See $StdoutPath and $StderrPath."
 }
 
@@ -1002,7 +897,7 @@ function Start-DedicatedServerProcess {
     }
 }
 
-$GamePath = Get-Setting $GamePath 'KYBER_GAME_PATH' 'D:\Games\STAR WARS Battlefront II\starwarsbattlefrontii.exe'
+$GamePath = Get-Setting $GamePath 'KYBER_GAME_PATH' ''
 $ModulePath = Get-Setting $ModulePath 'KYBER_MODULE_DIR' $DefaultModulePath
 $CliExe = Get-Setting $CliExe 'KYBER_CLI_EXE' $DefaultCliExe
 $Credentials = Get-Setting $Credentials 'KYBER_DEDICATED_CREDENTIALS' ''
@@ -1030,12 +925,18 @@ if ($Action -eq 'Status') {
 }
 
 if ($Action -eq 'Stop') {
-    Stop-DedicatedServer -Port $ServerPort
+    $stopSucceeded = Stop-DedicatedServer -Port $ServerPort
+    if (!$stopSucceeded) {
+        exit 1
+    }
     exit 0
 }
 
 if ($Action -eq 'Cleanup') {
-    Stop-DedicatedServer -Port $ServerPort
+    $stopSucceeded = Stop-DedicatedServer -Port $ServerPort
+    if (!$stopSucceeded) {
+        exit 1
+    }
     exit 0
 }
 
@@ -1124,25 +1025,27 @@ if ($ValidateOnly) {
 }
 
 if ($Action -eq 'Host') {
-    if ($CleanupOrphans.IsPresent) {
-        Stop-OrphanedDedicatedProcesses -Port $ServerPort -Reason 'pre-start host cleanup'
-    } else {
-        Show-DedicatedProcessInventory -Port $ServerPort
-    }
-
-    $existingDedicated = Get-ExistingDedicatedServerProcess -Port $ServerPort
+    $existingDedicated = Get-DedicatedServerProcess -Port $ServerPort
     if ($existingDedicated) {
         Write-Host "Dedicated server already running. PID: $($existingDedicated.Id)"
         Write-Host "Listening on UDP 0.0.0.0:$ServerPort"
-        Write-Host 'Join from another PC, or stop this server before launching a local BFII player client.'
+        Write-Host 'Use Join in the room panel to play on this computer.'
         exit 0
     }
 }
 
 if ($Action -eq 'Host') {
     Assert-NoInitialGameProcess 'dedicated server' -Port $ServerPort -AllowCleanup $CleanupOrphans.IsPresent
+    if ($ServerPort -eq 25249) { throw 'UDP 25249 is reserved for LAN discovery.' }
+    foreach ($udpPort in @($ServerPort,25249)) {
+        if (Get-NetUDPEndpoint -LocalPort $udpPort -ErrorAction SilentlyContinue) { throw "UDP $udpPort is already in use." }
+    }
+    $tcpPorts = @($ServerInterfacePort)
+    if ($env:KYBER_SERVER_MOD_SYNC_ENABLED -eq '1') { $tcpPorts += 26212 }
+    foreach ($tcpPort in $tcpPorts) {
+        if (Get-NetTCPConnection -State Listen -LocalPort $tcpPort -ErrorAction SilentlyContinue) { throw "TCP $tcpPort is already in use." }
+    }
     Ensure-BfiiVivoxRuntime -GamePath $GamePath -ModulePath $ModulePath
-    Stop-MaximaService
 } elseif ($Action -eq 'Join') {
     Assert-NoInitialGameProcess 'player client' -Port $ServerPort -AllowCleanup $CleanupOrphans.IsPresent
 }
@@ -1174,11 +1077,18 @@ if ($Action -eq 'Host') {
     [Environment]::SetEnvironmentVariable('KYBER_DEDICATED_CREDENTIALS', $null, 'Process')
     [Environment]::SetEnvironmentVariable('KYBER_BFII_HOST_CREDENTIALS', $null, 'Process')
     [Environment]::SetEnvironmentVariable('MAXIMA_CREDENTIALS', $null, 'Process')
+    if (Test-Path -LiteralPath $PidFile) {
+        $prior = Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($prior.port -and @(Get-OwnedDedicatedProcesses -Port $prior.port).Count) {
+            throw "A dedicated session already exists on port $($prior.port)."
+        }
+    }
+    if ($env:KYBER_CANCEL_FILE -and (Test-Path -LiteralPath $env:KYBER_CANCEL_FILE)) { exit 2 }
     $server = Start-DedicatedServerProcess -Arguments $serverArguments -LogPrefix 'host_server'
-    Set-Content -LiteralPath $PidFile -Value $server.Process.Id -Encoding ascii
-    Set-Content -LiteralPath $LatestStdoutPath -Value $server.Stdout -Encoding ascii
-    Set-Content -LiteralPath $LatestStderrPath -Value $server.Stderr -Encoding ascii
     try {
+        Write-DedicatedPidMarker -Process $server.Process -Port $ServerPort
+        Set-Content -LiteralPath $LatestStdoutPath -Value $server.Stdout -Encoding UTF8
+        Set-Content -LiteralPath $LatestStderrPath -Value $server.Stderr -Encoding UTF8
         Wait-ForDedicatedReady `
             -Process $server.Process `
             -StdoutPath $server.Stdout `
@@ -1186,19 +1096,25 @@ if ($Action -eq 'Host') {
             -TimeoutSeconds $ReadyTimeoutSeconds `
             -StallTimeoutSeconds $LogStallTimeoutSeconds
     } catch {
+        $reason = $_.Exception.Message
         Stop-StartupProcesses -HelperProcess $server.Process -Port $ServerPort
-        throw
+        [Console]::Error.WriteLine("HOST_ERROR: $reason")
+        exit 1
     }
 
-    Ensure-FirewallRule -Port $ServerPort
     $joinAddresses = @(Get-HostJoinAddresses)
-    Write-Host "Dedicated server ready. PID: $($server.Process.Id)"
+    $activeGame = Get-DedicatedServerProcess $ServerPort
+    if (!$activeGame) { throw 'Game stopped before startup completed.' }
+    Ensure-LanRule $activeGame.Path UDP $ServerPort
+    Ensure-LanRule $activeGame.Path UDP 25249
+    if ($env:KYBER_SERVER_MOD_SYNC_ENABLED -eq '1') { Ensure-LanRule $CliExe TCP 26212 }
+    Write-Host "Dedicated server ready. PID: $($activeGame.Id)"
     Write-Host "Interface port: $ServerInterfacePort"
     foreach ($address in $joinAddresses) {
         Write-Host "Join address: $address`:$ServerPort"
     }
     Write-Host "Server log: $($server.Stdout)"
-    Write-Host 'Leave the BFII server host process running while clients join from another machine.'
+    Write-Host 'Leave the server running while players join.'
     exit 0
 }
 

@@ -26,8 +26,9 @@
 #include <EASTL/sort.h>
 
 #include <iostream>
-#include <vector>
 #include <map>
+#include <memory>
+#include <vector>
 
 #define OFFSET_EBXPARTITIONREADER_PROCESS HOOK_OFFSET(0x14549B690)
 #define OFFSET_RUNTIMEDATABASEDOMAIN_CTOR HOOK_OFFSET(0x140205180)
@@ -64,6 +65,43 @@ TL_DECLARE_FUNC(0x1454B5120, void, ResourceManager_forceUpdate);
 TL_DECLARE_FUNC(0x145494CA0, void, HeartbeatMonitor_beat, const char* name);
 
 ModLoader* g_modLoader;
+
+namespace
+{
+void FreeModResourceBuffers(std::vector<ModResource>& resources)
+{
+    for (ModResource& resource : resources)
+    {
+        RT_SafeFree(resource.data.buffer);
+        resource.data.buffer = nullptr;
+    }
+}
+
+class ModResourceBufferGuard
+{
+public:
+    explicit ModResourceBufferGuard(std::vector<ModResource>& resources)
+        : m_resources(resources)
+    {}
+
+    ~ModResourceBufferGuard()
+    {
+        if (m_active)
+        {
+            FreeModResourceBuffers(m_resources);
+        }
+    }
+
+    void Release()
+    {
+        m_active = false;
+    }
+
+private:
+    std::vector<ModResource>& m_resources;
+    bool m_active = true;
+};
+} // namespace
 
 class ResourceManager_Compartment
 {
@@ -421,6 +459,8 @@ bool ResourceManagerCompartmentOnBeginBundleHk(ResourceManager_Compartment* inst
     return trampoline(inst, bundleName, isReload);
 }
 
+static int g_deferredHandlerDepth = 0;
+
 void RunHandler(ContainerCreationInfo& info, CustomAssetHandlerLoadStage loadStage)
 {
     KYBER_LOG(Debug, "[ModLoader] Running deferred handler for " << info.name.c_str());
@@ -514,9 +554,9 @@ void RuntimeDatabaseDomainFetchNewlyLoadedPartitionsHk(void* inst, eastl::vector
     KYBER_LOG(Debug, "Resolving references for compartment");
 
     auto& queue = g_modLoader->m_deferredContainerCreationQueue;
-    for (auto it = queue.begin(); it != queue.end();)
+    for (size_t i = 0; i < queue.size(); i++)
     {
-        ContainerCreationInfo& info = *it;
+        ContainerCreationInfo& info = queue[i];
         bool found = false;
         for (const auto& partition : partitions)
         {
@@ -531,22 +571,21 @@ void RuntimeDatabaseDomainFetchNewlyLoadedPartitionsHk(void* inst, eastl::vector
 
         if (!found)
         {
-            ++it;
             continue;
         }
 
         void* deferredDomain = info.runtimeDatabaseDomain;
         if (info.referencesResolved || inst != deferredDomain)
         {
-            ++it;
             continue;
         }
 
-        KYBER_LOG(Debug, "Running stage [ReferencesResolved] handlers");
-        RunHandler(info, CustomAssetHandlerLoadStage_ReferencesResolved);
-
         info.referencesResolved = true;
-        KYBER_LOG(Debug, "Setting references as resolved");
+        ContainerCreationInfo infoCopy = info;
+        KYBER_LOG(Debug, "Running stage [ReferencesResolved] handlers");
+        g_deferredHandlerDepth++;
+        RunHandler(infoCopy, CustomAssetHandlerLoadStage_ReferencesResolved);
+        g_deferredHandlerDepth--;
     }
 }
 
@@ -571,6 +610,16 @@ void ResourceManagerCompartmentEndClearHk(ResourceManager_Compartment* inst)
 
     debugCompartments.erase(inst);
     g_modLoader->m_domainLoadedPartitions.erase(inst->m_domain);
+
+    auto& queue = g_modLoader->m_deferredContainerCreationQueue;
+    size_t before = queue.size();
+    queue.erase(eastl::remove_if(queue.begin(), queue.end(),
+                    [inst](const ContainerCreationInfo& info) { return info.runtimeDatabaseDomain == inst->m_domain; }),
+        queue.end());
+    if (queue.size() != before)
+    {
+        KYBER_LOG(Info, "[ModLoader] Dropped " << (before - queue.size()) << " stale deferred handler(s) for cleared compartment");
+    }
 
     KYBER_LOG(Debug, "Cleared resource compartment " << std::hex << inst);
 }
@@ -659,30 +708,28 @@ void ResourceManagerUpdateResourcesHk(void* inst, bool newTick, bool forced)
     static auto trampoline = HookManager::Call(ResourceManagerUpdateResourcesHk);
     trampoline(inst, newTick, forced);
 
-    static bool isRunningDeferredHandlers = false;
-    if (isRunningDeferredHandlers)
+    if (g_deferredHandlerDepth > 0)
     {
         return;
     }
 
-    isRunningDeferredHandlers = true;
-
     auto& queue = g_modLoader->m_deferredContainerCreationQueue;
-    for (auto it = queue.begin(); it != queue.end();)
+    for (size_t i = 0; i < queue.size();)
     {
-        ContainerCreationInfo& info = *it;
-        if (!info.referencesResolved)
+        if (!queue[i].referencesResolved)
         {
-            ++it;
+            ++i;
             continue;
         }
 
         KYBER_LOG(Debug, "Running stage [PostLoad] handlers");
+        // make copy just in case the queue is modified
+        ContainerCreationInfo info = std::move(queue[i]);
+        queue.erase(queue.begin() + i);
+        g_deferredHandlerDepth++;
         RunHandler(info, CustomAssetHandlerLoadStage_PostLoad);
-        queue.erase(it);
+        g_deferredHandlerDepth--;
     }
-
-    isRunningDeferredHandlers = false;
 }
 
 struct BundleLoadInfo
@@ -1232,17 +1279,12 @@ void MergeLayoutManifest(LayoutManifest& manifest)
                 eastl::string sourceName =
                     !resource.dupedWithHandler ? resource.name : g_modLoader->m_dupedHandlerSources[resource.handlerHash];
                 BundleMerger::VanillaEbxEntry* originalEntry = g_modLoader->m_bundleMerger.GetVanillaEbxEntry(sourceName);
-                int32_t originalSize = 0;
                 if (!originalEntry)
                 {
-                    // Warn and default to 1mb
-                    originalSize = 1000000;
                     KYBER_LOG(Warning,
-                        "Failed to find vanilla bundle entry size for EBX asset " << resource.name.c_str() << ", defaulting to 1mb");
-                }
-                else
-                {
-                    originalSize = originalEntry->entry.originalSize;
+                        "Failed to find vanilla bundle entry for unchanged EBX asset " << resource.name.c_str()
+                                                                                         << "; skipping bundle add");
+                    continue;
                 }
 
                 deferredFileAdds.push_back({ LayoutManifest::Ebx, originalEntry->file });
@@ -1251,17 +1293,12 @@ void MergeLayoutManifest(LayoutManifest& manifest)
             else if (resource.type == FrostyResourceType_Res)
             {
                 BundleMerger::VanillaResEntry* originalEntry = g_modLoader->m_bundleMerger.GetVanillaResEntry(resource.name);
-                int32_t originalSize = 0;
                 if (!originalEntry)
                 {
-                    // Warn and default to 1mb
-                    originalSize = 1000000;
                     KYBER_LOG(Warning,
-                        "Failed to find vanilla bundle entry size for EBX asset " << resource.name.c_str() << ", defaulting to 1mb");
-                }
-                else
-                {
-                    originalSize = originalEntry->entry.originalSize;
+                        "Failed to find vanilla bundle entry for unchanged RES asset " << resource.name.c_str()
+                                                                                         << "; skipping bundle add");
+                    continue;
                 }
 
                 deferredFileAdds.push_back({ LayoutManifest::Res, originalEntry->file });
@@ -1309,7 +1346,6 @@ ModLoader::ModLoader(FileSuperBundleManager* superBundleManager, ModData modData
     : m_superBundleManager(superBundleManager)
     , m_liveEditManager(nullptr)
 {
-    g_modLoader = this;
     KYBER_LOG(Info, "[ModLoader] Initializing");
 
     KYBER_LOG(Info, "[ModLoader] Super bundle manager: " << std::hex << superBundleManager);
@@ -1334,14 +1370,6 @@ ModLoader::ModLoader(FileSuperBundleManager* superBundleManager, ModData modData
         "gameplay/bundles/sp/buddy/sp_buddy_paldora/blueprintbundle_sp_buddy_paldora_networkregistry_win32";
     m_dupedHandlerSources[StringUtils::HashQuickLower("WSTeamData")] = "gameplay/teams/mp/team_neutral";
 
-    MemoryUtils::Nop(HOOK_OFFSET(0x1402487AC), 11);
-
-    void* backend = FB_STATIC_ARENA->alloc(0x98);
-    Win32FileSystem_ctor(backend, StringUtils::CopyWithArena(modData.basePath.c_str()));
-
-    void* vfs = ExecutionContext_getVirtualFileSystem();
-    VirtualFileSystem_mount(vfs, backend, "/kyber_mods");
-
     KYBER_LOG(Info, "[ModLoader] Starting load of " << modData.modPaths.size() << " mods");
 
     RT_SetLogEnabled(ExecutionContext_getOptionValue("modLoaderDebugLogs", nullptr, nullptr) != nullptr);
@@ -1349,8 +1377,24 @@ ModLoader::ModLoader(FileSuperBundleManager* superBundleManager, ModData modData
     std::filesystem::path basePath = modData.basePath;
     for (const auto& modPath : modData.modPaths)
     {
-        LoadMod((basePath / modPath).string().c_str(), ("/kyber_mods/" + modPath).c_str());
+        const std::string fileName = (basePath / modPath).string();
+        const RTErrorT error = LoadMod(fileName.c_str(), ("/kyber_mods/" + modPath).c_str());
+        if (error != RT_SUCCESS)
+        {
+            m_loadError = error;
+            m_failedModPath = fileName;
+            KYBER_LOG(Error, "[ModLoader] Required mod failed to load: '" << fileName << "': " << error);
+            return;
+        }
     }
+
+    MemoryUtils::Nop(HOOK_OFFSET(0x1402487AC), 11);
+
+    void* backend = FB_STATIC_ARENA->alloc(0x98);
+    Win32FileSystem_ctor(backend, StringUtils::CopyWithArena(modData.basePath.c_str()));
+
+    void* vfs = ExecutionContext_getVirtualFileSystem();
+    VirtualFileSystem_mount(vfs, backend, "/kyber_mods");
 
     KYBER_LOG(Info, "[ModLoader] Loaded " << m_mods.size() << " mods");
 
@@ -1394,44 +1438,67 @@ ModLoader::ModLoader(FileSuperBundleManager* superBundleManager, ModData modData
     Hook::ApplyQueuedActions();
 }
 
-void ModLoader::LoadMod(const eastl::string& fileName, const eastl::string& relativeFileName)
+ModLoader::~ModLoader()
+{
+    for (KyberMod& mod : m_mods)
+    {
+        FreeModResourceBuffers(mod.resources);
+    }
+
+    for (auto& entry : m_handlers)
+    {
+        delete entry.second;
+    }
+
+    delete m_liveEditManager;
+}
+
+RTErrorT ModLoader::LoadMod(const eastl::string& fileName, const eastl::string& relativeFileName)
 {
     FILE* fp = fopen(fileName.c_str(), "rb");
     if (fp == nullptr)
     {
         KYBER_LOG(Error, "[ModLoader] Failed to read mod file: '" << fileName.c_str() << "': " << errno);
-        return;
+        return RT_ERROR_INVALID_FILE;
     }
 
-    RTFrostyModT* mod;
+    RTFrostyModT* mod = nullptr;
     RTErrorT rtError = RT_FrostyLoadMod(fp, &mod);
     if (rtError != RT_SUCCESS)
     {
         KYBER_LOG(Error, "[ModLoader] Failed to load mod '" << fileName.c_str() << "': " << rtError);
-        return;
+        return rtError;
     }
+    std::unique_ptr<RTFrostyModT, decltype(&RT_FrostyDestroyMod)> modGuard(mod, &RT_FrostyDestroyMod);
 
     int32_t fbFile = GetNextModFile();
     KyberMod kmod{ relativeFileName, fbFile };
+    ModResourceBufferGuard bufferGuard(kmod.resources);
 
     size_t resourceCount = RT_ArrayGetSize(mod->resources);
-    for (int i = 0; i < resourceCount; ++i)
+    for (size_t i = 0; i < resourceCount; ++i)
     {
         RTFrostyResourceT* resource = (RTFrostyResourceT*)RT_ArrayGetElement(mod->resources, i);
+        if (resource == nullptr)
+        {
+            return RT_ERROR_INVALID_FILE;
+        }
+
         int64_t offset = 0;
         int64_t dataSize = 0;
 
         if (resource->resourceIndex != -1)
         {
-            offset = mod->dataOffset + (resource->resourceIndex * 16);
-
-            fseek(mod->fp, offset, SEEK_SET);
-
-            int64_t dataOffset = 0;
-            RT_READ_FP(dataOffset, int64_t, mod->fp);
-            RT_READ_FP(dataSize, int64_t, mod->fp);
-
-            offset = mod->dataOffset + (mod->dataCount * 16) + dataOffset;
+            rtError = RT_FrostyGetModResourceDataInfo(mod, resource, &offset, &dataSize);
+            if (rtError != RT_SUCCESS)
+            {
+                KYBER_LOG(Error, "[ModLoader] Failed to read resource table for '" << resource->name << "': " << rtError);
+                return rtError;
+            }
+            if ((uint64_t)offset > UINT32_MAX)
+            {
+                return RT_ERROR_INVALID_FILE;
+            }
         }
 
         char* buffer = nullptr;
@@ -1442,19 +1509,20 @@ void ModLoader::LoadMod(const eastl::string& fileName, const eastl::string& rela
             rtError = RT_FrostyReadModResource(mod, resource, &buffer, &resourceSize);
             if (rtError != RT_SUCCESS)
             {
-                KYBER_LOG(Warning, "[ModLoader] Skipping Resource Name: " << resource->name << " Type: " << resource->type << " Error: " << rtError
-                                                                  << " Handler: " << resource->handlerHash << " Offset: " << offset
-                                                                  << " Size: " << resource->size);
-                continue;
+                KYBER_LOG(Error, "[ModLoader] Failed Resource Name: " << resource->name << " Type: " << resource->type
+                                                                      << " Error: " << rtError << " Handler: " << resource->handlerHash
+                                                                      << " Offset: " << offset << " Size: " << resource->size);
+                return rtError;
             }
         }
+        std::unique_ptr<char, decltype(&RT_SafeFree)> resourceBufferGuard(buffer, &RT_SafeFree);
 
         size_t bundleCount = RT_ArrayGetSize(resource->addedBundles);
 
         eastl::vector<uint32_t> bundles;
         bundles.reserve(bundleCount);
 
-        for (int i = 0; i < bundleCount; i++)
+        for (size_t i = 0; i < bundleCount; i++)
         {
             uintptr_t bundleHash = (uintptr_t)RT_ArrayGetElement(resource->addedBundles, i);
             bundles.push_back(bundleHash);
@@ -1462,7 +1530,8 @@ void ModLoader::LoadMod(const eastl::string& fileName, const eastl::string& rela
 
         if (resource->type != FrostyResourceType_Bundle && resource->resourceIndex == -1 && bundles.empty())
         {
-            KYBER_LOG(Trace, "[ModLoader] Skipping resource (2) Name: " << resource->name << " Type: " << resource->type << " (No data & No bundles)");
+            KYBER_LOG(Trace,
+                "[ModLoader] Skipping resource (2) Name: " << resource->name << " Type: " << resource->type << " (No data & No bundles)");
             continue;
         }
 
@@ -1522,6 +1591,7 @@ void ModLoader::LoadMod(const eastl::string& fileName, const eastl::string& rela
 #endif
 
         kmod.resources.push_back(modResource);
+        resourceBufferGuard.release();
 
         if (resource->type == FrostyResourceType_Bundle)
         {
@@ -1566,8 +1636,8 @@ void ModLoader::LoadMod(const eastl::string& fileName, const eastl::string& rela
         kmod.resources.begin(), kmod.resources.end(), [](const ModResource& a, const ModResource& b) { return a.type < b.type; });
 
     m_mods.push_back(kmod);
-
-    RT_FrostyDestroyMod(mod);
+    bufferGuard.Release();
+    return RT_SUCCESS;
 }
 
 void ModLoader::FinalizeModLoads()

@@ -28,26 +28,49 @@ function Reset-DirectoryInsideWorkspace {
 
     $absolutePath = [System.IO.Path]::GetFullPath($Path)
     $absoluteRoot = [System.IO.Path]::GetFullPath($Root)
-    if (!$absolutePath.StartsWith($absoluteRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    $workspacePrefix = $absoluteRoot.TrimEnd('\') + '\'
+    if (!$absolutePath.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw "OutputDirectory must stay inside the workspace: $absolutePath"
     }
 
     if (Test-Path -LiteralPath $absolutePath) {
+        $item = Get-Item -LiteralPath $absolutePath -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing to reset a reparse-point output directory: $absolutePath"
+        }
         try {
             Remove-Item -LiteralPath $absolutePath -Recurse -Force
         } catch {
-            $removeError = $_
-            $quarantinePath = "$absolutePath.locked.$(Get-Date -Format 'yyyyMMdd_HHmmss_fff')"
-            Write-Warning "Could not delete existing output directory. Moving it aside: $quarantinePath"
-            try {
-                Move-Item -LiteralPath $absolutePath -Destination $quarantinePath -Force
-            } catch {
-                $moveError = $_
-                throw "Could not reset output directory: $absolutePath. Close any running Launcher, BFII host, kyber_cli.exe, maxima-bootstrap.exe, or maxima-service.exe process using this package. Delete error: $($removeError.Exception.Message). Move error: $($moveError.Exception.Message)"
-            }
+            throw "Could not reset output directory: $absolutePath. Close any Launcher, BFII host, kyber_cli.exe, maxima-bootstrap.exe, or maxima-service.exe process using this package, then rebuild. No windows.locked fallback is created. Delete error: $($_.Exception.Message)"
         }
     }
     New-Item -ItemType Directory -Path $absolutePath -Force | Out-Null
+}
+
+function Remove-StaleShippingOutputs {
+    $shippingRoot = [System.IO.Path]::GetFullPath((Join-Path $Root 'Launcher\build\shipping'))
+    if (!(Test-Path -LiteralPath $shippingRoot -PathType Container)) {
+        return
+    }
+
+    $candidates = @(
+        Get-ChildItem -LiteralPath $shippingRoot -Force | Where-Object {
+            $_.Name -in @('windows.7z', 'windows.zip') -or
+            ($_.PSIsContainer -and $_.Name -like 'windows.locked.*')
+        }
+    )
+    foreach ($candidate in $candidates) {
+        $candidatePath = [System.IO.Path]::GetFullPath($candidate.FullName)
+        if ([System.IO.Path]::GetDirectoryName($candidatePath) -ine $shippingRoot) {
+            throw "Refusing to remove shipping artifact outside $shippingRoot`: $candidatePath"
+        }
+        if (($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing to remove a reparse-point shipping artifact: $candidatePath"
+        }
+
+        Remove-Item -LiteralPath $candidatePath -Recurse -Force
+        Write-Host "Removed stale shipping artifact: $candidatePath"
+    }
 }
 
 function Enable-ShippingRustPathRemap {
@@ -89,20 +112,58 @@ function Enable-ShippingRustPathRemap {
     Write-Host "Rust shipping path remap enabled: $($flags.Count) entries"
 }
 
+function Build-ModuleRuntime {
+    $moduleDirectory = Join-Path $Root 'Module'
+    $bazelisk = Join-Path $env:KYBER_TOOLCHAINS 'bazelisk\bazelisk.exe'
+    $bash = Join-Path $env:KYBER_TOOLCHAINS 'msys64\usr\bin\bash.exe'
+    $stageScript = Join-Path $moduleDirectory 'scripts\stage_module.ps1'
+    if (!(Test-Path -LiteralPath $bazelisk -PathType Leaf)) {
+        throw "Workspace Bazelisk was not found: $bazelisk"
+    }
+    if (!(Test-Path -LiteralPath $bash -PathType Leaf)) {
+        throw "Workspace MSYS2 bash was not found: $bash"
+    }
+    if (!(Test-Path -LiteralPath $stageScript -PathType Leaf)) {
+        throw "Module staging script was not found: $stageScript"
+    }
+
+    $env:BAZEL_SH = $bash
+    Push-Location $moduleDirectory
+    try {
+        & $bazelisk `
+            "--output_user_root=$env:KYBER_BAZEL_OUTPUT_USER_ROOT" `
+            build --config=release Kyber
+        if ($LASTEXITCODE -ne 0) {
+            throw "Module release build failed with exit code $LASTEXITCODE."
+        }
+    } finally {
+        Pop-Location
+    }
+
+    & $stageScript
+    if ($LASTEXITCODE -ne 0) {
+        throw "Module staging failed with exit code $LASTEXITCODE."
+    }
+}
+
 function Build-CliBundle {
     Push-Location (Join-Path $Root 'CLI')
     try {
         flutter pub get
+        if ($LASTEXITCODE -ne 0) { throw 'flutter pub get failed' }
 
         Push-Location (Join-Path $Root 'CLI\rust')
         try {
             cargo build --release
+            if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
         } finally {
             Pop-Location
         }
 
         dart run build_runner build --delete-conflicting-outputs
+        if ($LASTEXITCODE -ne 0) { throw 'dart run build_runner build --delete-conflicting-outputs failed' }
         dart build cli bin/kyber_cli.dart
+        if ($LASTEXITCODE -ne 0) { throw 'dart build cli bin/kyber_cli.dart failed' }
         Sync-CliRustRuntime
     } finally {
         Pop-Location
@@ -118,6 +179,7 @@ function Build-LauncherRustRuntime {
     Push-Location $launcherRustDirectory
     try {
         cargo build --release
+        if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
     } finally {
         Pop-Location
     }
@@ -199,7 +261,9 @@ if (Test-Path -LiteralPath $toolchain -PathType Leaf) {
     . $toolchain
 }
 
+Remove-StaleShippingOutputs
 Enable-ShippingRustPathRemap
+Build-ModuleRuntime
 Build-CliBundle
 Build-LauncherRustRuntime
 
@@ -207,9 +271,11 @@ Push-Location (Join-Path $Root 'Launcher')
 try {
     if ($Configuration -ieq 'Debug') {
         flutter build windows --debug
+        if ($LASTEXITCODE -ne 0) { throw 'flutter build windows --debug failed' }
         $runnerDirectory = Join-Path $Root 'Launcher\build\windows\x64\runner\Debug'
     } else {
         flutter build windows --release
+        if ($LASTEXITCODE -ne 0) { throw 'flutter build windows --release failed' }
         $runnerDirectory = Join-Path $Root 'Launcher\build\windows\x64\runner\Release'
     }
 } finally {
@@ -221,12 +287,15 @@ Sync-LauncherRustRuntime -DestinationDirectory $runnerDirectory
 
 $runtimePackage = Join-Path $Root '.cache\shipping\dedicated_runtime_package'
 & (Join-Path $PSScriptRoot 'package-windows-dedicated.ps1') `
+    -ModulePath (Join-Path $Root 'artifacts\module') `
+    -CliBundleDirectory (Join-Path $Root 'CLI\build\cli\windows_x64\bundle') `
     -OutputDirectory $runtimePackage `
     -NoZip `
     -DefaultGamePath ''
 
 Reset-DirectoryInsideWorkspace $OutputDirectory
-Copy-Item -Path (Join-Path $runnerDirectory '*') -Destination $OutputDirectory -Recurse -Force
+Copy-Item -Path (Join-Path $runnerDirectory '*') -Destination $OutputDirectory -Recurse -Force -Exclude 'kyber-module.zip'
+Copy-Item -LiteralPath (Join-Path $Root 'LICENSE') -Destination $OutputDirectory
 Sync-LauncherRustRuntime -DestinationDirectory $OutputDirectory
 
 $runtimeOut = Join-Path $OutputDirectory 'dedicated_runtime'

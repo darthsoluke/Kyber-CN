@@ -1,13 +1,38 @@
 import 'package:dio/dio.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
 
+class SakuraAccount {
+  const SakuraAccount(this.name, this.limit, this.level);
+  final String name;
+  final int limit;
+  final int level;
+}
+
 class SakuraFrpApiService {
-  SakuraFrpApiService({Dio? dio}) : _dio = dio;
+  SakuraFrpApiService({Dio? dio, String? token}) : _dio = dio, _token = token;
+  final String? _token;
 
   final Dio? _dio;
 
+  Future<SakuraAccount> account() async {
+    final result = await (await _client()).get<Map<String, dynamic>>(
+      '/user/info',
+    );
+    final user = result.data;
+    if (user == null || user['id'] == null) {
+      throw const SakuraFrpApiException('Invalid SakuraFRP account');
+    }
+    final limit = int.tryParse('${user['tunnels']}');
+    final group = user['group'];
+    final level = group is Map ? int.tryParse('${group['level']}') : null;
+    if (limit == null || level == null || limit < 0) {
+      throw const SakuraFrpApiException('Invalid SakuraFRP account quota');
+    }
+    return SakuraAccount(user['name'].toString(), limit, level);
+  }
+
   Future<Map<int, SakuraFrpNode>> listNodes() async {
-    final response = await _client().get<Object?>('/nodes');
+    final response = await (await _client()).get<Object?>('/nodes');
     final entries = _unwrapMap(response.data);
     final nodes = <int, SakuraFrpNode>{};
 
@@ -28,7 +53,7 @@ class SakuraFrpApiService {
   }
 
   Future<List<SakuraFrpTunnel>> listTunnels() async {
-    final response = await _client().get<Object?>('/tunnels');
+    final response = await (await _client()).get<Object?>('/tunnels');
     final rawTunnels = _unwrapTunnelList(response.data);
 
     return rawTunnels
@@ -37,13 +62,36 @@ class SakuraFrpApiService {
         .toList();
   }
 
-  Dio _client() {
+  Future<int> createTunnel({
+    required String name,
+    required int node,
+    required String type,
+    required int port,
+  }) async {
+    final response = await (await _client()).post<Object?>(
+      '/tunnels',
+      data: {
+        'name': name,
+        'node': node,
+        'type': type,
+        'local_ip': '127.0.0.1',
+        'local_port': port,
+      },
+    );
+    final data = response.data;
+    if (response.statusCode != 201 || data is! Map || data['id'] is! int) {
+      throw const SakuraFrpApiException('Invalid SakuraFRP creation response.');
+    }
+    return data['id'] as int;
+  }
+
+  Future<Dio> _client() async {
     final configured = _dio;
     if (configured != null) {
       return configured;
     }
 
-    final token = Preferences.sakuraFrp.apiToken.trim();
+    final token = _token ?? (await Preferences.sakuraFrp.readToken()).trim();
     if (token.isEmpty) {
       throw const SakuraFrpApiException(
         'SakuraFRP API token is not configured.',
@@ -52,7 +100,8 @@ class SakuraFrpApiService {
 
     return Dio(
       BaseOptions(
-        baseUrl: _normalizeBaseUrl(Preferences.sakuraFrp.apiBaseUrl),
+        baseUrl: 'https://api.natfrp.com/v4',
+        followRedirects: false,
         headers: {'Authorization': 'Bearer $token'},
         connectTimeout: const Duration(seconds: 8),
         receiveTimeout: const Duration(seconds: 8),
@@ -106,15 +155,6 @@ class SakuraFrpApiService {
 
     return const <Object?>[];
   }
-
-  static String _normalizeBaseUrl(String value) {
-    final normalized = value.trim().isEmpty
-        ? 'https://api.natfrp.com/v4'
-        : value.trim();
-    return normalized.endsWith('/')
-        ? normalized.substring(0, normalized.length - 1)
-        : normalized;
-  }
 }
 
 class SakuraFrpNode {
@@ -122,6 +162,8 @@ class SakuraFrpNode {
     required this.id,
     required this.name,
     required this.host,
+    this.flags = 0,
+    this.vip = 0,
   });
 
   factory SakuraFrpNode.fromJson(int id, Map<String, dynamic> json) {
@@ -129,12 +171,21 @@ class SakuraFrpNode {
       id: id,
       name: json['name'] as String? ?? '',
       host: json['host'] as String? ?? '',
+      flags: json['flag'] as int? ?? 0,
+      vip: json['vip'] as int? ?? 0,
     );
   }
 
   final int id;
   final String name;
   final String host;
+  final int flags;
+  final int vip;
+  bool get supportsHosting => (flags & 0x320) == 0x20;
+  bool get acceptsNew => (flags & 4) != 0;
+  bool get mainland => (flags & 8) != 0;
+  bool usableBy(SakuraAccount account) =>
+      supportsHosting && vip <= account.level;
 }
 
 class SakuraFrpTunnel {
@@ -147,6 +198,7 @@ class SakuraFrpTunnel {
     required this.status,
     required this.remote,
     required this.localPort,
+    this.localIp = '',
   });
 
   factory SakuraFrpTunnel.fromJson(Map<String, dynamic> json) {
@@ -158,6 +210,7 @@ class SakuraFrpTunnel {
       online: _parseBool(json['online']),
       status: _parseInt(json['status']) ?? -1,
       remote: json['remote'],
+      localIp: json['local_ip'] as String? ?? '',
       localPort:
           _parseInt(json['local_port']) ?? _parseInt(json['localPort']) ?? 0,
     );
@@ -171,6 +224,7 @@ class SakuraFrpTunnel {
   final int status;
   final Object? remote;
   final int localPort;
+  final String localIp;
 
   int? get remotePort {
     final raw = remote;
@@ -189,7 +243,11 @@ class SakuraFrpTunnel {
 
   bool get isUdp => type == 'udp' || type == 'eudp';
 
+  bool get isTcp => type == 'tcp';
+
   bool get isUsableUdp => online && status == 0 && isUdp && remotePort != null;
+
+  bool get isUsableTcp => online && status == 0 && isTcp && remotePort != null;
 
   static bool _parseBool(Object? value) {
     if (value is bool) {

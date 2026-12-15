@@ -1,0 +1,202 @@
+diff --git a/maxima-lib/src/lsx/request/license.rs b/maxima-lib/src/lsx/request/license.rs
+index 757bda9..f193aa0 100644
+--- a/maxima-lib/src/lsx/request/license.rs
++++ b/maxima-lib/src/lsx/request/license.rs
+@@ -1,4 +1,4 @@
+-use log::{debug, info};
++use log::info;
+ use std::env;
+ 
+ use crate::{
+@@ -58,7 +58,6 @@ pub async fn handle_license_request(
+ 
+     let token = license.game_token.as_ref().unwrap();
+ 
+-    debug!("Got Denuvo Token: {}", token);
+ 
+     make_lsx_handler_response!(Response, RequestLicenseResponse, { attr_License: token.to_owned() })
+ }
+diff --git a/maxima-lib/src/ooa/mod.rs b/maxima-lib/src/ooa/mod.rs
+index 4b8b895..8332277 100644
+--- a/maxima-lib/src/ooa/mod.rs
++++ b/maxima-lib/src/ooa/mod.rs
+@@ -115,10 +115,7 @@ pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
+     #[cfg(unix)]
+     let core_dir = case_insensitive_path(core_dir);
+ 
+-    if core_dir.join("activation.exe").exists()
+-        || core_dir.join("ActivationUI.exe").exists()
+-        || core_dir.join("Activation64.dll").exists()
+-    {
++    if core_dir.join("activation.exe").exists() {
+         return OOAState::SignatureEncoded;
+     }
+ 
+@@ -201,9 +198,9 @@ pub async fn needs_license_update(content_id: &str) -> Result<bool, LicenseError
+     }
+ 
+     if content_id == BFII_CONTENT_ID
+-        && !has_encoded_signature_header(&bytes[..LICENSE_SIGNATURE_LEN])
++        && !valid_signature(&bytes[..LICENSE_SIGNATURE_LEN])
+     {
+-        warn!("Existing BFII license has an invalid encoded signature header");
++        warn!("Existing BFII license has an invalid signature header");
+         return Ok(true);
+     }
+ 
+@@ -229,7 +226,7 @@ pub async fn request_and_save_license(
+         game_path = game_path.safe_parent()?.to_path_buf();
+     }
+ 
+-    let state = normalize_ooa_state(content_id, detect_ooa_state(game_path.clone()));
++    let state = detect_ooa_state(game_path.clone());
+     if state == OOAState::Disabled {
+         return Ok(());
+     }
+@@ -267,7 +264,6 @@ pub async fn request_license(
+         .map(|byte| format!("{byte:02x}"))
+         .collect();
+     query.push(("nonce", &nonce));
+-    debug!("Using hash {}", machine_hash);
+ 
+     match auth {
+         LicenseAuth::AccessToken(access_token) => {
+@@ -291,15 +287,40 @@ pub async fn request_license(
+         query.push(("requestType", request_type));
+     }
+ 
+-    let res = Client::new()
+-        .get(API_PROXY_NOVAFUSION_LICENSES)
+-        .query(&query)
+-        .header("X-Requester-Id", "Origin Online Activation")
+-        .header("User-Agent", "EACTransaction")
+-        .send()
+-        .await?;
++    // Query parameters contain account credentials. Never propagate the URL or response body.
++    let client = Client::builder()
++        .connect_timeout(std::time::Duration::from_secs(8))
++        .timeout(std::time::Duration::from_secs(20))
++        .build()?;
++    let mut retries = 0;
++    let res = loop {
++        let result = client
++            .get(API_PROXY_NOVAFUSION_LICENSES)
++            .query(&query)
++            .header("X-Requester-Id", "Origin Online Activation")
++            .header("User-Agent", "EACTransaction")
++            .send()
++            .await;
++        match result {
++            Ok(response) => break response,
++            Err(error) => {
++                let error = error.without_url();
++                let detail = error.to_string().to_ascii_lowercase();
++                let cert = detail.contains("certificate") || detail.contains("unknownissuer");
++                if cert {
++                    return Err(LicenseError::Http("EA_LICENSE_CERTIFICATE".into()));
++                }
++                if retries >= 2 || !error.is_connect() {
++                    return Err(LicenseError::Http("EA_LICENSE_NETWORK".into()));
++                }
++                retries += 1;
++                warn!("EA license connection interrupted; retry {retries}/2");
++                tokio::time::sleep(std::time::Duration::from_millis(500 * retries)).await;
++            }
++        }
++    };
+     if res.status() != StatusCode::OK {
+-        return Err(LicenseError::Http(res.text().await?));
++        return Err(LicenseError::Http(format!("EA_LICENSE_HTTP_{}", res.status().as_u16())));
+     }
+ 
+     let signature = res
+@@ -307,7 +328,9 @@ pub async fn request_license(
+         .get("x-signature")
+         .ok_or(LicenseError::Http("missing x-signature header".to_string()))?
+         .to_owned();
+-    let body: Vec<u8> = res.bytes().await?.to_vec();
++    let body = res.bytes().await
++        .map_err(|_| LicenseError::Http("EA_LICENSE_NETWORK".into()))?
++        .to_vec();
+ 
+     let mut license = decrypt_license(body.as_slice())?;
+     license.signature = signature.to_str()?.to_owned();
+@@ -371,12 +394,11 @@ pub async fn save_license(
+     Ok(())
+ }
+ 
+-fn normalize_ooa_state(content_id: &str, detected: OOAState) -> OOAState {
+-    if content_id == BFII_CONTENT_ID {
+-        return OOAState::SignatureEncoded;
++fn valid_signature(header: &[u8]) -> bool {
++    if let Some(len) = der_sequence_length(header) {
++        return len <= header.len() && header[len..].iter().all(|&n| n == 0);
+     }
+-
+-    detected
++    has_encoded_signature_header(header)
+ }
+ 
+ async fn validate_saved_license_signature(
+@@ -389,7 +411,7 @@ async fn validate_saved_license_signature(
+ 
+     let bytes = fs::read(path).await?;
+     if bytes.len() < LICENSE_SIGNATURE_LEN
+-        || !has_encoded_signature_header(&bytes[..LICENSE_SIGNATURE_LEN])
++        || !valid_signature(&bytes[..LICENSE_SIGNATURE_LEN])
+     {
+         return Err(LicenseError::SavedSignatureFormat(
+             path.to_string_lossy().to_string(),
+@@ -462,7 +484,7 @@ fn der_sequence_length(bytes: &[u8]) -> Option<usize> {
+ pub async fn save_licenses(license: &License, state: OOAState) -> Result<(), LicenseError> {
+     let path = get_license_dir()?;
+ 
+-    debug!("Saving the license {license:#?}");
++
+     save_license(
+         &license,
+         state,
+diff --git a/maxima-lib/src/util/registry.rs b/maxima-lib/src/util/registry.rs
+index 624fc0d..07942f1 100644
+--- a/maxima-lib/src/util/registry.rs
++++ b/maxima-lib/src/util/registry.rs
+@@ -248,7 +248,16 @@ pub fn read_game_path(name: &str) -> Result<PathBuf, RegistryError> {
+ 
+ #[cfg(windows)]
+ pub fn bootstrap_path() -> std::result::Result<PathBuf, NativeError> {
+-    Ok(module_path()?.safe_parent()?.join("maxima-bootstrap.exe"))
++    let module = module_path()?;
++    let root = module.safe_parent()?;
++    // A packaged launcher and its dedicated CLI share one Windows service.
++    let runtime = root.join("dedicated_runtime");
++    let bin = if runtime.is_dir() {
++        runtime.join(r"cli_bundle\bundle\bin")
++    } else {
++        root.to_path_buf()
++    };
++    Ok(bin.join("maxima-bootstrap.exe"))
+ }
+ 
+ #[cfg(windows)]
+diff --git a/maxima-lib/src/util/service_win.rs b/maxima-lib/src/util/service_win.rs
+index 453d474..af70530 100644
+--- a/maxima-lib/src/util/service_win.rs
++++ b/maxima-lib/src/util/service_win.rs
+@@ -18,8 +18,8 @@ use windows_service::service::{
+ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+ 
+ use super::BackgroundServiceControlError;
+-use super::native::{module_path, NativeError, SafeStr};
+-use super::registry::launch_bootstrap;
++use super::native::{NativeError, SafeStr};
++use super::registry::{bootstrap_path, launch_bootstrap};
+ use is_elevated::is_elevated;
+ 
+ pub const SERVICE_NAME: &str = "MaximaBackgroundService";
+@@ -286,5 +286,5 @@ fn service_manager(create: bool) -> Result<ServiceManager, BackgroundServiceCont
+ }
+ 
+ fn service_path() -> Result<PathBuf, NativeError> {
+-    Ok(module_path()?.with_file_name("maxima-service.exe"))
++    Ok(bootstrap_path()?.with_file_name("maxima-service.exe"))
+ }

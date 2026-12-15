@@ -1,6 +1,8 @@
 // Copyright Armchair Developers / Sean Kahler. Licensed under GPLv3.
 
 #include <Core/Program.h>
+#include <Bridge/MinecraftRenderer.h>
+#include <Bridge/MinecraftBridgeRuntime.h>
 
 #include <SDK/SDK.h>
 #include <Base/Log.h>
@@ -27,12 +29,14 @@
 #include <ixwebsocket/IXNetSystem.h>
 
 #include <cstdio>
+#include <exception>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <stdlib.h>
 #include <string.h>
 #include <thread>
-#include <memory>
-#include <mutex>
+#include <utility>
 
 #define OFFSET_GET_SETTINGS_OBJECT HOOK_OFFSET(0x1401F7BD0)
 #define OFFSET_ENVIRONMENT_GET_HOST_ID HOOK_OFFSET(0x1454D5900)
@@ -84,17 +88,18 @@ static void EarlyTrace(const char* message)
 
 Program::Program(HMODULE module)
     : m_module(module)
-    , m_api(nullptr)
-    , m_client(nullptr)
     , m_server(nullptr)
+    , m_client(nullptr)
     , m_console(nullptr)
     , m_entityManager(nullptr)
     , m_scriptManager(nullptr)
-    , m_settingsManager(nullptr) 
+    , m_settingsManager(nullptr)
     , m_startupInitialized(false)
     , m_allowInteraction(true)
     , m_isDedicatedServer(false)
     , m_messageDebugEnabled(false)
+    , m_modLoadingState(ModLoadingState::Initializing)
+    , m_api(nullptr)
 {
     EarlyTrace("program.ctor.begin");
     if (g_program || MH_Initialize() != MH_OK)
@@ -113,8 +118,40 @@ Program::~Program()
     KYBER_LOG(Info, "Destroying Kyber");
 }
 
+ModLoadingStatus Program::GetModLoadingStatus() const
+{
+    std::lock_guard<std::mutex> lock(m_modLoadingMutex);
+    return { m_modLoadingState, m_modLoadingError };
+}
+
+void Program::SetModLoadingReady()
+{
+    std::lock_guard<std::mutex> lock(m_modLoadingMutex);
+    if (m_modLoadingState != ModLoadingState::Initializing)
+    {
+        return;
+    }
+
+    m_modLoadingState = ModLoadingState::Ready;
+    m_modLoadingError.clear();
+}
+
+void Program::SetModLoadingFailed(std::string error)
+{
+    std::lock_guard<std::mutex> lock(m_modLoadingMutex);
+    if (m_modLoadingState != ModLoadingState::Initializing)
+    {
+        return;
+    }
+
+    m_modLoadingState = ModLoadingState::Failed;
+    m_modLoadingError = std::move(error);
+}
+
 void Program::Uninitialize() const
 {
+    ShutdownMinecraftBridgeRuntime();
+    MinecraftRenderer::Get().Shutdown();
     HookManager::RemoveHooks();
     delete m_server;
 }
@@ -443,11 +480,14 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
 
         if (g_program->m_server->IsRunning())
         {
-            g_program->m_server->m_persistenceManager->SavePlayerStats(msg->m_player);
+            if (g_program->m_server->m_onlineMode)
+            {
+                g_program->m_server->m_persistenceManager->SavePlayerStats(msg->m_player);
 
-            g_program->GetAPI()->GetServerManagement()->SendPlayerList();
-            g_program->GetAPI()->GetServerManagement()->SendConsoleMessage(
-                StringUtils::Format("%s (%llu) left the server", msg->m_player->m_name, msg->m_player->m_onlineId.m_nativeData));
+                g_program->GetAPI()->GetServerManagement()->SendPlayerList();
+                g_program->GetAPI()->GetServerManagement()->SendConsoleMessage(
+                    StringUtils::Format("%s (%llu) left the server", msg->m_player->m_name, msg->m_player->m_onlineId.m_nativeData));
+            }
 
             if (g_program->m_scriptManager != nullptr)
             {
@@ -618,7 +658,12 @@ void GameSimulationInitDedicatedServerHk(void* inst, void* createInfo)
     if (!g_program->m_server->m_onlineMode && g_program->m_server->m_lanDiscovery)
     {
         KYBER_LOG(Info, "LAN_STAGE[dedicated.discovery.decision] action=start reason=offline_lan");
-        g_program->m_server->m_lanDiscovery->Start();
+        if (!g_program->m_server->m_lanDiscovery->Start())
+        {
+            KYBER_LOG(Error, "LAN_STAGE[dedicated.init.failed] reason=discovery_bind_failed port="
+                                 << LanDiscoveryProtocol::DiscoveryPort);
+            return;
+        }
     }
     else if (g_program->m_server->m_onlineMode && g_program->m_server->m_lanDiscovery)
     {
@@ -729,12 +774,61 @@ void FileSuperBundleManagerUpdateConfigHk(FileSuperBundleManager* inst)
     static const auto trampoline = HookManager::Call(FileSuperBundleManagerUpdateConfigHk);
     KYBER_LOG(Debug, "Updating SuperBundle config");
 
+    Program* program = g_program;
+    if (program == nullptr)
+    {
+        trampoline(inst);
+        return;
+    }
+
+    const ModLoadingStatus currentStatus = program->GetModLoadingStatus();
+    if (currentStatus.state != ModLoadingState::Initializing)
+    {
+        trampoline(inst);
+        return;
+    }
+
+    bool modLoadingSucceeded = true;
+    std::string modLoadingError;
     if (std::getenv("KYBER_DISABLE_MODLOADER") == nullptr)
     {
-        g_modLoader = new ModLoader(inst, g_program->m_modData);
+        try
+        {
+            std::unique_ptr<ModLoader> modLoader = std::make_unique<ModLoader>(inst, program->m_modData);
+            if (modLoader->GetLoadError() != RT_SUCCESS)
+            {
+                modLoadingSucceeded = false;
+                modLoadingError = StringUtils::Format(
+                    "Failed to load required mod '%s' (RTError %d)", modLoader->GetFailedModPath().c_str(), modLoader->GetLoadError());
+            }
+            else
+            {
+                g_modLoader = modLoader.release();
+            }
+        }
+        catch (const std::exception& exception)
+        {
+            modLoadingSucceeded = false;
+            modLoadingError = exception.what();
+        }
+        catch (...)
+        {
+            modLoadingSucceeded = false;
+            modLoadingError = "Mod loader initialization failed with an unknown exception";
+        }
     }
 
     trampoline(inst);
+    if (modLoadingSucceeded)
+    {
+        program->SetModLoadingReady();
+    }
+    else
+    {
+        g_modLoader = nullptr;
+        KYBER_LOG(Error, "[ModLoader] " << modLoadingError);
+        program->SetModLoadingFailed(std::move(modLoadingError));
+    }
     KYBER_LOG(Debug, "SuperBundle config loaded");
 }
 
@@ -757,8 +851,8 @@ void DummyLuaTable(void** table)
     void* patchValue = reinterpret_cast<void*>(0x1401840C0); // general null sub
     for (; table[1]; table += 2)
     {
-        char* str = reinterpret_cast<char*>(table[0]);
-        if (strstr(str, "time") == nullptr)
+        const auto* id = reinterpret_cast<const uint32_t*>(table[0]);
+        if (*id != 0x656D6974)
         {
             MemoryUtils::Patch(&table[1], &patchValue, sizeof(void*));
         }

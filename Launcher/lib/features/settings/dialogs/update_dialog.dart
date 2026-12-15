@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -94,8 +95,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       }
 
       NotificationService.error(
-        message:
-            'Failed to update ${widget.module == VersionModule.module ? 'Module' : 'Launcher'}: $e',
+        message: FailureArea.update.describe(e),
       );
     }
   }

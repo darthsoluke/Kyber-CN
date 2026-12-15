@@ -5,11 +5,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define RT_MAX_TERMINATED_STRING_SIZE (1024 * 1024)
+
 RTErrorT RT_ReadSizedString(FILE* fp, char** outStr)
 {
+    if (fp == NULL || outStr == NULL)
+    {
+        return RT_ERROR_INVALID_ARGUMENT;
+    }
+
+    *outStr = NULL;
+
     // Read and allocate string size
     size_t strSize = 0;
-    RT_READ_FP(strSize, uint8_t, fp);
+    RT_SAFE_RET(RT_READ_FP(strSize, uint8_t, fp));
 
     char* str = malloc(strSize + 1);
     if (str == NULL)
@@ -18,39 +27,58 @@ RTErrorT RT_ReadSizedString(FILE* fp, char** outStr)
     }
 
     // Copy string into the new buffer
-    fread(str, strSize, 1, fp);
+    RTErrorT error = RT_ReadExact(fp, str, strSize);
+    if (error != RT_SUCCESS)
+    {
+        free(str);
+        return error;
+    }
 
     // Null terminate
     str[strSize] = 0;
 
-    if (outStr != NULL)
-    {
-        *outStr = str;
-    }
+    *outStr = str;
 
     return RT_SUCCESS;
 }
 
 RTErrorT RT_ReadTerminatedString(FILE* fp, char** outStr)
 {
+    if (fp == NULL || outStr == NULL)
+    {
+        return RT_ERROR_INVALID_ARGUMENT;
+    }
+
+    *outStr = NULL;
+
     size_t maxStrSize = 1024;
     size_t strSize = 0;
     char* buf = malloc(maxStrSize);
-    if (buf == NULL) {
+    if (buf == NULL)
+    {
         return RT_ERROR_ALLOCATION_FAILED;
     }
 
     int c;
-    while ((c = fgetc(fp)) != EOF && c != '\0') {
-        if (strSize >= maxStrSize - 1) {
+    while ((c = fgetc(fp)) != EOF && c != '\0')
+    {
+        if (strSize >= maxStrSize - 1)
+        {
+            if (maxStrSize >= RT_MAX_TERMINATED_STRING_SIZE)
+            {
+                free(buf);
+                return RT_ERROR_INVALID_FILE;
+            }
+
             maxStrSize *= 2;
 
             char* newBuf = realloc(buf, maxStrSize);
-            if (newBuf == NULL) {
+            if (newBuf == NULL)
+            {
                 free(buf);
                 return RT_ERROR_ALLOCATION_FAILED;
             }
-            
+
             buf = newBuf;
         }
 
@@ -58,21 +86,23 @@ RTErrorT RT_ReadTerminatedString(FILE* fp, char** outStr)
     }
     buf[strSize] = '\0';
 
-    if (outStr != NULL) {
-        *outStr = buf;
-    } else {
+    if (c == EOF)
+    {
         free(buf);
-    }
-
-    if (c == EOF) {
         return RT_ERROR_READ_FAILED;
     }
+
+    *outStr = buf;
 
     return RT_SUCCESS;
 }
 
-void RT_ReadSha1(FILE* fp, char* outBuf)
+RTErrorT RT_ReadSha1(FILE* fp, char* outBuf)
 {
-    int32_t sha1TypeSize = 20 * sizeof(uint8_t);
-    fread(outBuf, sha1TypeSize, 1, fp);
+    if (fp == NULL || outBuf == NULL)
+    {
+        return RT_ERROR_INVALID_ARGUMENT;
+    }
+
+    return RT_ReadExact(fp, outBuf, 20 * sizeof(uint8_t));
 }

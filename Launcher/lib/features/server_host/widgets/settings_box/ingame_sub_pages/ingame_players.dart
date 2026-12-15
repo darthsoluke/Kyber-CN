@@ -31,7 +31,12 @@ class IngamePlayers extends StatelessWidget {
               initialValue: false,
               builder: (field) {
                 return KyberTableSwitch(
-                  onChanged: (value) {},
+                  onChanged: (value) {
+                    field.didChange(value);
+                    context.read<ModerationCubit>().sendCommand(
+                      '/SyncedGame.EnableFriendlyFire ${value ? '1' : '0'}',
+                    );
+                  },
                   value: field.value,
                   hover: hovered,
                 );
@@ -58,7 +63,13 @@ class IngamePlayers extends StatelessWidget {
               initialValue: false,
               builder: (field) {
                 return KyberTableSwitch(
-                  onChanged: (value) {},
+                  onChanged: (value) {
+                    field.didChange(value);
+                    context.read<ModerationCubit>().sendCommand(
+                      '/SyncedGame.DisableRegenerateHealth '
+                      '${value ? '1' : '0'}',
+                    );
+                  },
                   value: field.value,
                   hover: hovered,
                 );

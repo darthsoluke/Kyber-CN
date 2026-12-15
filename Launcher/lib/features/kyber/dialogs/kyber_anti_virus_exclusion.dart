@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
@@ -60,7 +61,9 @@ class _KyberAntiVirusExclusionState extends State<KyberAntiVirusExclusion> {
             try {
               await PathLauncherService.openDirectory(directory);
             } catch (e) {
-              NotificationService.error(message: 'Failed to open folder: $e');
+              NotificationService.error(
+                message: FailureArea.folder.describe(e),
+              );
             }
           },
         ),

@@ -101,19 +101,8 @@ class DedicatedHostUserConfigService {
     Preferences.hostServer.dedicatedRuntimeRoot = value.trim();
   }
 
-  DedicatedHostLicenseMode get licenseMode =>
-      switch (DedicatedHostLicenseMode.fromValue(
-        Preferences.hostServer.dedicatedLicenseMode,
-      )) {
-        // GUI dedicated host must prefer deterministic startup over a faster
-        // stale-license path. Manual scripts still accept -LicenseMode reuse.
-        DedicatedHostLicenseMode.reuse => DedicatedHostLicenseMode.refresh,
-        DedicatedHostLicenseMode.refresh => DedicatedHostLicenseMode.refresh,
-      };
-
-  set licenseMode(DedicatedHostLicenseMode value) {
-    Preferences.hostServer.dedicatedLicenseMode = value.value;
-  }
+  // Let Maxima decide when the local EA license needs renewal.
+  DedicatedHostLicenseMode get licenseMode => DedicatedHostLicenseMode.reuse;
 
   Future<String?> readUsername() async {
     final value = await _secureStorage.read(key: _usernameKey);
@@ -164,11 +153,9 @@ class DedicatedHostUserConfigService {
   }
 
   Future<void> saveLicenseSettings({
-    required DedicatedHostLicenseMode mode,
     required String? denuvoToken,
     required bool preserveDenuvoToken,
   }) async {
-    licenseMode = mode;
     final cleanToken = denuvoToken?.trim() ?? '';
     if (cleanToken.isNotEmpty) {
       await _secureStorage.write(key: _denuvoTokenKey, value: cleanToken);
@@ -189,6 +176,22 @@ class DedicatedHostUserConfigService {
     await _secureStorage.delete(key: _denuvoTokenKey);
   }
 
+  Future<void> clearMaximaSession() async {
+    final appData = Platform.environment['APPDATA']?.trim();
+    if (appData == null || appData.isEmpty) {
+      throw const DedicatedHostConfigException(
+        'APPDATA is unavailable; the EA/Maxima session cannot be located.',
+      );
+    }
+
+    final authFile = File(
+      p.join(appData, 'ArmchairDevelopers', 'Maxima', 'data', 'auth.toml'),
+    );
+    if (await authFile.exists()) {
+      await authFile.delete();
+    }
+  }
+
   Future<bool> isLaunchConfigured() async {
     try {
       await resolveLaunchConfig();
@@ -199,12 +202,22 @@ class DedicatedHostUserConfigService {
   }
 
   Future<List<String>> missingLaunchRequirements() async {
+    return missingLaunchRequirementsFor(
+      gamePath: gamePath,
+      runtimeRoot: runtimeRoot,
+    );
+  }
+
+  Future<List<String>> missingLaunchRequirementsFor({
+    required String gamePath,
+    required String runtimeRoot,
+  }) async {
     final missing = <String>[];
     if (!_validFile(gamePath)) {
       missing.add('Battlefront II executable path');
     }
     try {
-      resolveRuntimeLayout();
+      resolveRuntimeLayout(configuredRootOverride: runtimeRoot);
     } on DedicatedHostConfigException {
       missing.add('Dedicated runtime package');
     }
@@ -229,8 +242,21 @@ class DedicatedHostUserConfigService {
     );
   }
 
-  DedicatedHostRuntimeLayout resolveRuntimeLayout() {
-    final configuredRoot = runtimeRoot;
+  DedicatedHostRuntimeLayout resolveRuntimeLayout({
+    String? configuredRootOverride,
+  }) {
+    final shipped = _packageLayout(
+      p.join(p.dirname(Platform.resolvedExecutable), 'dedicated_runtime'),
+    );
+    if (Directory(shipped.rootPath).existsSync()) {
+      if (!_validRuntime(shipped)) {
+        throw const DedicatedHostConfigException(
+          'Incomplete bundled dedicated_runtime.',
+        );
+      }
+      return shipped;
+    }
+    final configuredRoot = configuredRootOverride?.trim() ?? runtimeRoot;
     final roots = <String>[
       if (Platform.environment['KYBER_DEDICATED_RUNTIME_ROOT']?.trim()
           case final envRoot? when envRoot.isNotEmpty)
@@ -354,7 +380,9 @@ class DedicatedHostUserConfigService {
           ),
         ) &&
         _validFile(p.join(layout.modulePath, 'Kyber.dll')) &&
-        _validFile(p.join(layout.modulePath, 'vivoxsdk.dll'));
+        _validFile(p.join(layout.modulePath, 'ca_root.pem')) &&
+        _validFile(p.join(layout.modulePath, 'vivoxsdk.dll')) &&
+        _validFile(p.join(layout.modulePath, 'VanillaBundleAggregation.kb'));
   }
 
   Iterable<String> _uniqueExistingDirectories(Iterable<String> roots) sync* {
@@ -422,7 +450,6 @@ class DedicatedHostUserConfigService {
           'STAR WARS Battlefront II',
           'starwarsbattlefrontii.exe',
         ),
-      r'D:\Games\STAR WARS Battlefront II\starwarsbattlefrontii.exe',
     ];
 
     yield* candidates;

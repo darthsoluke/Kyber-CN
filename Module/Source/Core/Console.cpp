@@ -13,6 +13,7 @@
 #include <Utilities/MemoryUtils.h>
 #include <Utilities/PlatformUtils.h>
 #include <SDK/Funcs.h>
+#include <Bridge/MinecraftBridgeRuntime.h>
 
 #include <EASTL/fixed_map.h>
 
@@ -60,6 +61,11 @@ void ConsoleRegistry_registerInstanceMethod(FastDelegate1<ConsoleContext&, void>
 void RestartCommand(ConsoleContext& cc)
 {
     Server_setCompleted();
+}
+
+void MinecraftBridgeStatusCommand(ConsoleContext& cc)
+{
+    cc << MinecraftBridgeStatusJson();
 }
 
 void LoadLevelCommand(ConsoleContext& cc)
@@ -690,6 +696,7 @@ Console::Console()
     MemoryUtils::Patch(HOOK_OFFSET(0x141BCE55C), (void*)ptch, sizeof(ptch)); // ServerPlayerExtent4::setActiveKit
 
     RegisterConsoleCommand(&RestartCommand, "Restart");
+    RegisterConsoleCommand(&MinecraftBridgeStatusCommand, "MinecraftBridgeStatus");
     RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<level> <mode>");
     RegisterConsoleCommand(&LoadSPLevelCommand, "LoadSPLevel", "<level> <startPoint> <initialSubLevel>");
     RegisterConsoleCommand(&LoadSPLevel2Command, "LoadSPLevel2");

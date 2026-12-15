@@ -34,7 +34,13 @@ class StorageHelper {
       if (Preferences.general.sentryOptedOut) {
         await Sentry.close();
       }
-    } catch (e) {}
+    } on Object catch (error, stackTrace) {
+      Logger('bootstrap').warning(
+        'Failed to apply the Sentry preference',
+        error,
+        stackTrace,
+      );
+    }
 
     mapRotationBox = await _openBox('mapRotation');
     collectionBox = await _openBox<ModCollectionMetaData>('collections');
@@ -61,13 +67,19 @@ class StorageHelper {
   }
 
   static Future<Box<T>> _openBox<T>(String name) async {
-    return Hive.openBox<T>(name).catchError((e) {
+    try {
+      return await Hive.openBox<T>(name);
+    } on Object catch (error, stackTrace) {
       if (kDebugMode) {
-        return null;
+        Error.throwWithStackTrace(error, stackTrace);
       }
 
-      Logger('bootstrap').severe('Error opening box: $e');
+      Logger('bootstrap').severe(
+        'Error opening Hive box "$name"',
+        error,
+        stackTrace,
+      );
       exit(1);
-    });
+    }
   }
 }

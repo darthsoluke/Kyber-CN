@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:collection/collection.dart';
 import 'package:flutter/widgets.dart';
 import 'package:kyber/kyber.dart';
@@ -22,6 +20,7 @@ class HostStartDraft {
     required this.password,
     required this.maxPlayers,
     required this.onlineMode,
+    required this.modSyncEnabled,
     required this.port,
     required this.collection,
     required this.mapEntries,
@@ -40,6 +39,7 @@ class HostStartDraft {
       password: values['password'] as String?,
       maxPlayers: values['maxPlayers'] as int?,
       onlineMode: (values['onlineMode'] as bool?) ?? true,
+      modSyncEnabled: (values['serverHostedModSync'] as bool?) ?? true,
       port: int.parse((values['serverPort']! as String).trim()),
       collection: collection,
       mapEntries: mapEntries,
@@ -53,6 +53,7 @@ class HostStartDraft {
   final String? password;
   final int? maxPlayers;
   final bool onlineMode;
+  final bool modSyncEnabled;
   final int port;
   final ModCollectionMetaData collection;
   final List<MapRotationEntry> mapEntries;
@@ -102,6 +103,9 @@ class ServerHostStartService {
       'passwordPresent=${draft.passwordPresent}',
     );
 
+    if (draft.port < 1 || draft.port > 65535 || draft.port == 25249) {
+      throw const HostStartRejectedException(messageKey: 'host.invalidPort');
+    }
     if (draft.onlineMode && draft.port != 25200) {
       _logger.warning(
         'LAN_STAGE[host.start.rejected] '
@@ -188,6 +192,7 @@ class ServerHostStartService {
         maxPlayers: draft.maxPlayers ?? 2,
         password: draft.password,
         passwordPresent: draft.passwordPresent,
+        modSyncEnabled: draft.modSyncEnabled,
         collection: draft.collection,
         mapEntries: draft.mapEntries,
         startupCommands: startupCommands,
@@ -211,9 +216,6 @@ class ServerHostStartService {
       collection: draft.collection,
       onProgress: onProgress,
     );
-    if (!draft.onlineMode) {
-      await _confirmBfiiHostInstance(onProgress: onProgress);
-    }
     _emit(
       onProgress,
       'host.progress.serverStarted',
@@ -290,24 +292,6 @@ class ServerHostStartService {
     HostStartProgressSink? onProgress,
   }) async {
     final instanceService = sl.get<MaximaInstanceService>();
-    if (!startRequest.onlineMode) {
-      _emit(onProgress, 'host.progress.directDispatch');
-      if (instanceService.bfiiHostInstance != null) {
-        throw const HostStartRejectedException(
-          fallbackMessage: 'A BFII host server is already running.',
-        );
-      }
-
-      await _launchServerProcess(
-        context,
-        startRequest: startRequest,
-        startupCommands: startupCommands,
-        collection: collection,
-        onProgress: onProgress,
-      );
-      return;
-    }
-
     if (instanceService.clientInstance != null) {
       _emit(onProgress, 'host.progress.liveRpcDispatch');
       await _startViaLiveRpc(
@@ -427,54 +411,6 @@ class ServerHostStartService {
           return '${mod.details.name}@${mod.details.version}';
         })
         .toList(growable: false);
-  }
-
-  Future<void> _confirmBfiiHostInstance({
-    HostStartProgressSink? onProgress,
-  }) async {
-    _emit(onProgress, 'host.progress.confirmHostInstance');
-    final instanceService = sl.get<MaximaInstanceService>();
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
-
-    while (DateTime.now().isBefore(deadline)) {
-      final instance = instanceService.bfiiHostInstance;
-      if (instance != null && await _isProcessRunning(instance.pid)) {
-        _emit(
-          onProgress,
-          'host.progress.hostInstanceConfirmed',
-          params: {'pid': instance.pid},
-        );
-        return;
-      }
-
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-    }
-
-    throw const HostStartRejectedException(
-      messageKey: 'host.progress.hostInstanceMissing',
-    );
-  }
-
-  Future<bool> _isProcessRunning(int pid) async {
-    if (pid <= 0) {
-      return false;
-    }
-
-    if (Platform.isWindows) {
-      final command =
-          r'$process = Get-Process -Id '
-          '$pid'
-          r' -ErrorAction SilentlyContinue; if ($process) { exit 0 } exit 1';
-      final result = await Process.run('powershell', [
-        '-NoProfile',
-        '-Command',
-        command,
-      ]);
-      return result.exitCode == 0;
-    }
-
-    final result = await Process.run('sh', ['-c', 'kill -0 $pid']);
-    return result.exitCode == 0;
   }
 
   void _emit(

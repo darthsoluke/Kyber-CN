@@ -8,6 +8,8 @@ import 'package:mason_logger/mason_logger.dart';
 
 const _offlineApiToken = 'offline-direct';
 
+typedef DedicatedPlayerNameResolver = Future<String> Function();
+
 final class DedicatedServerAuthException implements Exception {
   const DedicatedServerAuthException(this.message);
 
@@ -18,9 +20,14 @@ final class DedicatedServerAuthException implements Exception {
 }
 
 final class DedicatedServerAuthService {
-  const DedicatedServerAuthService({required Logger logger}) : _logger = logger;
+  const DedicatedServerAuthService({
+    required Logger logger,
+    DedicatedPlayerNameResolver? playerNameResolver,
+  }) : _logger = logger,
+       _playerNameResolver = playerNameResolver;
 
   final Logger _logger;
+  final DedicatedPlayerNameResolver? _playerNameResolver;
 
   Future<DedicatedServerAuthContext> resolve({
     required bool onlineMode,
@@ -37,7 +44,6 @@ final class DedicatedServerAuthService {
 
     final normalizedCredentials = _normalizeCredentials(credentials);
     final playerName = await _resolvePlayerName(
-      credentials: normalizedCredentials,
       credentiallessHost: credentiallessHost,
     );
     final kyberToken = await _resolveKyberToken(
@@ -106,16 +112,18 @@ final class DedicatedServerAuthService {
     return trimmed;
   }
 
-  Future<String> _resolvePlayerName({
-    required String? credentials,
-    required bool credentiallessHost,
-  }) async {
+  Future<String> _resolvePlayerName({required bool credentiallessHost}) async {
     try {
       if (credentiallessHost) {
         _logger.info(
           'LAN_STAGE[cli.start_server.auth.oauth] '
           'reason=passwordless_direct_host tokenSource=maxima_session',
         );
+      }
+
+      final resolver = _playerNameResolver;
+      if (resolver != null) {
+        return await resolver();
       }
 
       final player = await loginFlow();

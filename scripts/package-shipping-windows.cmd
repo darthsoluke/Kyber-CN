@@ -148,6 +148,11 @@ if not exist "%OUTPUT_DIR%\dedicated_runtime\module_runtime\ca_root.pem" (
     exit /b 1
 )
 echo OK: Kyber module root certificate
+if not exist "%OUTPUT_DIR%\dedicated_runtime\module_runtime\VanillaBundleAggregation.kb" (
+    echo ERROR: Missing Kyber module bundle aggregation: %OUTPUT_DIR%\dedicated_runtime\module_runtime\VanillaBundleAggregation.kb
+    exit /b 1
+)
+echo OK: Kyber module bundle aggregation
 if not exist "%OUTPUT_DIR%\dedicated_runtime\scripts\run-dedicated.ps1" (
     echo ERROR: Missing dedicated host controller script: %OUTPUT_DIR%\dedicated_runtime\scripts\run-dedicated.ps1
     exit /b 1

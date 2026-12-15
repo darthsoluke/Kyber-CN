@@ -1,13 +1,9 @@
-import 'package:background_downloader/background_downloader.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/features/download_manager/models/download_state.dart';
 import 'package:kyber_launcher/features/download_manager/providers/download_manager_cubit.dart';
-import 'package:kyber_launcher/features/mods/helper/mod_helper.dart';
-import 'package:kyber_launcher/features/server_browser/models/server_filter.dart';
-import 'package:kyber_launcher/features/server_browser/providers/server_browser_cubit.dart';
 import 'package:kyber_launcher/features/settings/dialogs/chromium_download_dialog.dart';
 import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:kyber_launcher/shared/ui/ui.dart';
@@ -25,42 +21,13 @@ class _ServerDownloadProgressState extends State<ServerDownloadProgress> {
     super.dispose();
   }
 
-  int calcProgress(TaskRecord? activeDownload, int downloadProgress) {
-    final serverInfo = context.read<ServerBrowserCubit>().state.selectedServer;
-    final mods =
-        (serverInfo is ServerGroup
-                ? serverInfo.serverInfo
-                : (serverInfo! as Server))
-            .mods;
-
-    var total = 0;
-    for (final mod in mods) {
-      total += mod.fileSize.toInt();
-    }
-
-    var current = 0;
-    for (final mod in mods) {
-      if (ModHelper.isInstalled(mod.name, mod.version)) {
-        current += mod.fileSize.toInt();
-      } else if (activeDownload?.task.displayName == mod.name &&
-          downloadProgress > 0) {
-        current += mod.fileSize.toInt() * downloadProgress ~/ 100;
-      }
-    }
-
-    if (current == total) {
-      return 100;
-    }
-
-    return (current / total * 100).toInt();
-  }
-
   @override
   Widget build(BuildContext context) {
     return BlocBuilder<DownloadCubit, DownloadState>(
       builder: (context, state) {
-        final currentDownload = state is DownloadLoaded ? state.currentDownload : null;
-        final progressUpdate = state is DownloadLoaded ? state.progressUpdate : null;
+        final progressUpdate = state is DownloadLoaded
+            ? state.progressUpdate
+            : null;
         final progress = ((progressUpdate?.progress ?? 0) * 100).toInt();
 
         return RepaintBoundary(
@@ -75,8 +42,8 @@ class _ServerDownloadProgressState extends State<ServerDownloadProgress> {
                         Colors.transparent,
                       ],
                       stops: <double>[
-                        calcProgress(currentDownload, progress) / 100,
-                        calcProgress(currentDownload, progress) / 100,
+                        progress / 100,
+                        progress / 100,
                       ],
                     ).createShader(bounds);
                   },
@@ -98,8 +65,8 @@ class _ServerDownloadProgressState extends State<ServerDownloadProgress> {
                         kActiveColor,
                       ],
                       stops: <double>[
-                        calcProgress(currentDownload, progress) / 100,
-                        calcProgress(currentDownload, progress) / 100,
+                        progress / 100,
+                        progress / 100,
                       ],
                     ).createShader(bounds);
                   },
@@ -109,7 +76,20 @@ class _ServerDownloadProgressState extends State<ServerDownloadProgress> {
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     alignment: Alignment.center,
                     child: Text(
-                      'Downloading & Applying - ${formatBytes(((progressUpdate?.networkSpeed ?? 0) * 1024 * 1024).toInt(), 1)}/s (${calcProgress(currentDownload, progress)}%)'
+                      context.l10n
+                          .text(
+                            'serverBrowser.downloadingServerMods',
+                            params: {
+                              'speed': formatBytes(
+                                ((progressUpdate?.networkSpeed ?? 0) *
+                                        1024 *
+                                        1024)
+                                    .toInt(),
+                                1,
+                              ),
+                              'progress': progress.toString(),
+                            },
+                          )
                           .toUpperCase(),
                       style: const TextStyle(
                         fontFamily: FontFamily.battlefrontUI,

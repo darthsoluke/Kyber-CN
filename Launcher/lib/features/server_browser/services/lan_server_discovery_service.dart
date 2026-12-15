@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/features/server_browser/models/lan_server_metadata.dart';
@@ -178,6 +179,7 @@ class LanServerDiscoveryService {
     required int metadataPort,
     required int gamePort,
     required String source,
+    String? publicModSyncBaseUrl,
     Duration timeout = const Duration(seconds: 2),
   }) async {
     _logger.info(
@@ -186,6 +188,47 @@ class LanServerDiscoveryService {
       'source=$source timeoutMs=${timeout.inMilliseconds}',
     );
 
+    if (source == 'invite_http') {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 5);
+      try {
+        final uri = Uri(
+          scheme: 'http',
+          host: host,
+          port: metadataPort,
+          path: '/room.json',
+        );
+        final request = await client.getUrl(uri);
+        request.followRedirects = false;
+        final response = await request.close().timeout(
+          const Duration(seconds: 8),
+        );
+        if (response.statusCode != 200)
+          throw StateError('No KYBER metadata response');
+        final bytes = <int>[];
+        await for (final chunk in response.timeout(timeout)) {
+          if (bytes.length + chunk.length > 65536)
+            throw const FormatException('Invalid room size');
+          bytes.addAll(chunk);
+        }
+        final data = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+        if (data['protocol'] != LanServerProtocol.discoveryProtocol ||
+            data['authMode'] != 'offline' ||
+            data['modSync']?['enabled'] != true) {
+          throw const FormatException('Invalid room metadata');
+        }
+        final server = _factory.fromExternalMetadata(
+          _withPublicModSyncBaseUrl(data, 'http://$host:$metadataPort'),
+          address: host,
+          gamePort: gamePort,
+          stage: source,
+        );
+        _registry.remember(server);
+        return server;
+      } finally {
+        client.close(force: true);
+      }
+    }
     final target = await _resolveTarget(host);
     final servers = await _collectResponses(
       targets: [_ProbeTarget(target, metadataPort)],
@@ -194,6 +237,7 @@ class LanServerDiscoveryService {
       externalAddress: host,
       externalGamePort: gamePort,
       externalStage: source,
+      publicModSyncBaseUrl: publicModSyncBaseUrl,
     );
 
     if (servers.isEmpty) {
@@ -224,6 +268,36 @@ class LanServerDiscoveryService {
     throw StateError('No IPv4 address found for $host.');
   }
 
+  Map<String, dynamic> _withPublicModSyncBaseUrl(
+    Map<String, dynamic> metadata,
+    String? publicBaseUrl,
+  ) {
+    final normalizedBaseUrl = publicBaseUrl?.trim().replaceFirst(
+      RegExp(r'/+$'),
+      '',
+    );
+    if (normalizedBaseUrl == null || normalizedBaseUrl.isEmpty) {
+      return metadata;
+    }
+
+    final rawModSync = metadata['modSync'];
+    if (rawModSync is! Map) {
+      return metadata;
+    }
+
+    final modSync =
+        <String, dynamic>{
+            for (final entry in rawModSync.entries)
+              if (entry.key is String) entry.key as String: entry.value,
+          }
+          ..['baseUrl'] = normalizedBaseUrl
+          ..['manifestUrl'] = '$normalizedBaseUrl/manifest.json';
+    return <String, dynamic>{
+      ...metadata,
+      'modSync': modSync,
+    };
+  }
+
   Future<List<Server>> _collectResponses({
     required List<_ProbeTarget> targets,
     required Duration timeout,
@@ -231,10 +305,12 @@ class LanServerDiscoveryService {
     String? externalAddress,
     int? externalGamePort,
     String externalStage = 'direct',
+    String? publicModSyncBaseUrl,
   }) async {
     RawDatagramSocket? socket;
     StreamSubscription<RawSocketEvent>? subscription;
     final discovered = <String, Server>{};
+    final probeNonce = _newProbeNonce();
 
     try {
       final discoverySocket = await RawDatagramSocket.bind(
@@ -280,19 +356,43 @@ class LanServerDiscoveryService {
               continue;
             }
 
+            final rawModSync = decoded['modSync'];
+            final modSyncEnabled =
+                rawModSync is Map && rawModSync['enabled'] == true;
+            if (modSyncEnabled && decoded['probeNonce'] != probeNonce) {
+              _logger.fine(
+                'DIRECT_STAGE[discovery.response.ignored] '
+                'reason=probe_nonce_mismatch',
+              );
+              continue;
+            }
+
+            final localModsOnly =
+                (externalStage == 'invite' ||
+                    externalStage.startsWith('sakura_')) &&
+                publicModSyncBaseUrl == null;
+            final normalizedMetadata = localModsOnly
+                ? <String, dynamic>{
+                    ...decoded,
+                    'modSync': {'enabled': false},
+                  }
+                : _withPublicModSyncBaseUrl(decoded, publicModSyncBaseUrl);
             final server = mode == _DiscoveryMode.endpoint
                 ? externalAddress == null || externalGamePort == null
                       ? _factory.fromDirectMetadata(
-                          decoded,
+                          normalizedMetadata,
                           datagram.address.address,
                         )
                       : _factory.fromExternalMetadata(
-                          decoded,
+                          normalizedMetadata,
                           address: externalAddress,
                           gamePort: externalGamePort,
                           stage: externalStage,
                         )
-                : _factory.fromDiscovery(decoded, datagram.address.address);
+                : _factory.fromDiscovery(
+                    normalizedMetadata,
+                    datagram.address.address,
+                  );
             _registry.remember(server);
             final existing = discovered[server.id];
             if (existing == null ||
@@ -321,13 +421,22 @@ class LanServerDiscoveryService {
         }
       });
 
-      final probe = utf8.encode(LanServerProtocol.discoveryProbe);
+      final correlatedProbe = utf8.encode(
+        '${LanServerProtocol.discoveryProbe}:$probeNonce',
+      );
+      final legacyProbe = utf8.encode(LanServerProtocol.discoveryProbe);
       for (final target in targets) {
-        final sent = socket.send(probe, target.address, target.port);
+        final sent = socket.send(
+          correlatedProbe,
+          target.address,
+          target.port,
+        );
         _logger.info(
           'DIRECT_STAGE[discovery.probe.sent] '
-          'target=${target.address.address}:${target.port} bytes=$sent',
+          'target=${target.address.address}:${target.port} bytes=$sent '
+          'correlated=1',
         );
+        socket.send(legacyProbe, target.address, target.port);
       }
 
       await Future<void>.delayed(timeout);
@@ -358,6 +467,12 @@ class LanServerDiscoveryService {
   }
 
   static const int discoveryPort = LanServerProtocol.discoveryPort;
+
+  static String _newProbeNonce() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    return base64UrlEncode(bytes).replaceAll('=', '');
+  }
 }
 
 enum _DiscoveryMode { local, endpoint }

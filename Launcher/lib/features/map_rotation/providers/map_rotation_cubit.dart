@@ -97,17 +97,9 @@ class MapRotationCubit extends ReplayCubit<MapRotationState> {
   }
 
   void moveMap(int oldIndex, int newIndex) {
-    if (newIndex > oldIndex) {
-      newIndex -= 1;
-    }
-
     final items = List<MapRotationEntry>.from(state.maps);
     final item = items.removeAt(oldIndex);
-    if (newIndex > items.length) {
-      items.add(item);
-    } else {
-      items.insert(newIndex, item);
-    }
+    items.insert(newIndex, item);
     emit(MapRotationState(maps: items));
   }
 }

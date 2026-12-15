@@ -1,11 +1,13 @@
+import 'dart:convert';
+
 import 'package:background_downloader/background_downloader.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/features/download_manager/models/download_state.dart';
 import 'package:kyber_launcher/features/download_manager/providers/download_manager_cubit.dart';
-import 'package:kyber_launcher/features/mods/helper/mod_helper.dart';
 import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:kyber_launcher/features/server_browser/providers/server_browser_cubit.dart';
 import 'package:kyber_launcher/features/server_browser/widgets/server_mod_tile.dart';
@@ -44,7 +46,9 @@ class _ServerRequiredModsState extends State<ServerRequiredMods> {
                 ),
                 child: Align(
                   child: Text(
-                    'No mods required'.toUpperCase(),
+                    context.l10n
+                        .text('serverBrowser.noModsRequired')
+                        .toUpperCase(),
                     style: const TextStyle(
                       fontSize: 16,
                       height: 1,
@@ -189,11 +193,9 @@ class _ModEntryState extends State<_ModEntry> {
   @override
   void initState() {
     if (widget.activeDownload != null) {
-      try {
-        currentInstalling = ServerMod.fromJson(
-          widget.activeDownload!.task.metaData,
-        );
-      } catch (e) {}
+      currentInstalling = _decodeServerMod(
+        widget.activeDownload!.task.metaData,
+      );
     }
     super.initState();
   }
@@ -201,13 +203,9 @@ class _ModEntryState extends State<_ModEntry> {
   @override
   void didUpdateWidget(covariant _ModEntry oldWidget) {
     if (widget.activeDownload != null) {
-      try {
-        currentInstalling = ServerMod.fromJson(
-          widget.activeDownload!.task.metaData,
-        );
-      } catch (_) {
-        currentInstalling = null;
-      }
+      currentInstalling = _decodeServerMod(
+        widget.activeDownload!.task.metaData,
+      );
     } else {
       currentInstalling = null;
     }
@@ -264,5 +262,26 @@ class _ModEntryState extends State<_ModEntry> {
         );
       },
     );
+  }
+
+  ServerMod? _decodeServerMod(String metadata) {
+    try {
+      final value = jsonDecode(metadata);
+      if (value is Map) {
+        final name = value['name']?.toString() ?? '';
+        final version = value['version']?.toString() ?? '';
+        if (name.isNotEmpty && version.isNotEmpty) {
+          return ServerMod(name: name, version: version);
+        }
+      }
+    } on FormatException {
+      // Legacy download metadata used protobuf JSON directly.
+    }
+
+    try {
+      return ServerMod.fromJson(metadata);
+    } on Object {
+      return null;
+    }
   }
 }

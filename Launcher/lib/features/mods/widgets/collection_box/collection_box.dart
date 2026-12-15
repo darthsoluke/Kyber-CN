@@ -281,17 +281,6 @@ class _CollectionBoxState extends State<CollectionBox> {
                                           return;
                                         }
 
-                                        final bsmIndex = collection.mods
-                                            .indexWhere(
-                                              (e) =>
-                                                  e.filename!.contains('.bsm.'),
-                                            );
-                                        if (bsmIndex != -1) {
-                                          await context
-                                              .read<CollectionEditorCubit>()
-                                              .removeMod(bsmIndex);
-                                        }
-
                                         NotificationService.showNotification(
                                           message: 'Reloading mods',
                                           severity: InfoBarSeverity.info,
@@ -301,7 +290,9 @@ class _CollectionBoxState extends State<CollectionBox> {
                                           ModService.getBasePath(),
                                           basename(result),
                                         );
-                                        await File(result).copy(newPath);
+                                        if (!equals(result, newPath)) {
+                                          await File(result).copy(newPath);
+                                        }
                                         await sl.get<ModService>().refresh();
 
                                         final mod = sl
@@ -312,16 +303,22 @@ class _CollectionBoxState extends State<CollectionBox> {
                                                   e.filename ==
                                                   basename(result),
                                             );
-                                        context
-                                            .read<CollectionEditorCubit>()
-                                            .addMod(
-                                              mod,
-                                              force: true,
-                                              save: true,
-                                            );
-                                        context
-                                            .read<CollectionEditorCubit>()
-                                            .saveCollection();
+                                        if (!context.mounted) return;
+                                        final editor = context
+                                            .read<CollectionEditorCubit>();
+                                        if (editor.state.selectedCollection !=
+                                            collection)
+                                          return;
+                                        collection.mods.removeWhere(
+                                          (e) =>
+                                              e.filename?.contains('.bsm.') ==
+                                              true,
+                                        );
+                                        await editor.addMod(
+                                          mod,
+                                          force: true,
+                                          save: true,
+                                        );
 
                                         NotificationService.showNotification(
                                           message: 'Generated BetterSabers',

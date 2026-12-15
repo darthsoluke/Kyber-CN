@@ -38,11 +38,14 @@ typedef struct
 
 EXTERN_C_BLOCK_START
 
-// Load a Frosty mod from memory. Takes ownership of the file descriptor.
+// Load a Frosty mod from a file. Takes ownership of the file descriptor.
 RTErrorT RT_FrostyLoadMod(FILE* fp, RTFrostyModT** outMod);
 
 // Read data out of a mod resource
 RTErrorT RT_FrostyReadModResource(RTFrostyModT* mod, RTFrostyResourceT* resource, char** outBuf, size_t* outSize);
+
+// Get the absolute file offset and stored size of a mod resource.
+RTErrorT RT_FrostyGetModResourceDataInfo(RTFrostyModT* mod, RTFrostyResourceT* resource, int64_t* outOffset, int64_t* outSize);
 
 // Destroy a loaded Frosty mod.
 void RT_FrostyDestroyMod(RTFrostyModT* mod);

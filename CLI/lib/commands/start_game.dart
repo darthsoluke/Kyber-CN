@@ -352,15 +352,22 @@ class StartGameCommand extends Command<int> {
       final rawMods = RawMods.fromJson(
         jsonDecode(data) as Map<String, dynamic>,
       );
-      final fbMods = ModHelper.readFrostyMods(
-        rawMods.modPaths.map((e) => join(rawMods.basePath, e)).toList(),
-      );
+      String resolveModPath(String path) =>
+          normalize(isAbsolute(path) ? path : join(rawMods.basePath, path));
+      final rootPaths = rawMods.rootPaths
+          .map(resolveModPath)
+          .toList(growable: false);
+      final loadPaths = rawMods.loadPaths
+          .map(resolveModPath)
+          .toList(growable: false);
+      final fbMods = ModHelper.readFrostyMods(rootPaths);
+      ModHelper.readFrostyMods(loadPaths);
 
       gameplayMods = ModHelper.filterGameplayMods(fbMods);
 
       modData = ModData(
         basePath: rawMods.basePath,
-        modPaths: rawMods.modPaths,
+        modPaths: rawMods.loadPaths,
         mods: gameplayMods.map((e) => e.toServerMod()),
         explodedMods: ModHelper.expandMods(
           gameplayMods,

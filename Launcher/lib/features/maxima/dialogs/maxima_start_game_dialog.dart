@@ -1,3 +1,5 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
+import 'package:kyber/diagnostics.dart';
 import 'dart:async';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -6,16 +8,16 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_collection/kyber_collection.dart';
 import 'package:kyber_launcher/core/core.dart';
-import 'package:kyber_launcher/features/kyber/dialogs/kyber_anti_virus_exclusion.dart';
 import 'package:kyber_launcher/features/kyber/services/server_join_confirmation_service.dart';
 import 'package:kyber_launcher/features/maxima/dialogs/maxima_expired_session_dialog.dart';
 import 'package:kyber_launcher/features/maxima/dialogs/maxima_game_locator_dialog.dart';
 import 'package:kyber_launcher/features/maxima/dialogs/maxima_game_not_found_dialog.dart';
 import 'package:kyber_launcher/features/maxima/helper/maxima_helper.dart';
+import 'package:kyber_launcher/features/maxima/models/maxima_game_instance.dart';
+import 'package:kyber_launcher/features/maxima/services/maxima_instance_service.dart';
 import 'package:kyber_launcher/features/mods/helper/preloaded_mods_helper.dart';
-import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:kyber_launcher/gen/rust/api/maxima.dart';
-import 'package:kyber_launcher/shared/ui/buttons/button.dart';
+import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
 import 'package:logging/logging.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
@@ -141,6 +143,7 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
     _setLastEvent('maxima.progress.prepareModule');
     final moduleVersionService = ModuleVersionService();
     final requiresModSupport = _requiresModuleModSupport(req);
+    MaximaGameInstance? launchedInstance;
     try {
       await moduleVersionService.installBundledModuleIfAvailable(
         requireModSupport: requiresModSupport,
@@ -161,10 +164,11 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
           'Bundled Kyber module is missing or incomplete. '
           'Please re-extract the full Release package.';
       Logger.root.severe(message);
-      NotificationService.showNotification(
-        message: message,
-        severity: InfoBarSeverity.error,
-      );
+      if (!req.hasJoinServer()) {
+        NotificationService.error(
+          message: FailureArea.launch.describe(message),
+        );
+      }
       _logger.severe(
         'DIRECT_STAGE[maxima.dialog.module.missing] '
         'requireModSupport=$requiresModSupport',
@@ -192,23 +196,37 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
         initializeRequest: req,
         mods: widget.mods,
       );
+      launchedInstance = instance;
       _logger.info(
         'DIRECT_STAGE[maxima.dialog.launch.done] '
         'mode=${launchMode.name} pid=${instance.pid}',
       );
-      if (!mounted) {
-        return;
-      }
-
-      if (launchMode == _MaximaLaunchMode.dedicatedServer) {
-        _finishSuccess();
-        return;
-      }
-
       await joinConfirmation.waitForClientInterface(
         instance,
         onProgress: _setLastEvent,
       );
+      _logger.info(
+        'DIRECT_STAGE[maxima.dialog.interface.ready] '
+        'mode=${launchMode.name} pid=${instance.pid}',
+      );
+      if (!mounted) {
+        await _stopFailedLaunch(
+          instance,
+          reason: 'launch dialog was closed before readiness confirmation',
+        );
+        return;
+      }
+
+      if (launchMode == _MaximaLaunchMode.dedicatedServer) {
+        await joinConfirmation.waitForDedicatedServerReady(
+          instance,
+          expectedPort: req.startServer.port,
+          onProgress: _setLastEvent,
+        );
+        _finishSuccess();
+        return;
+      }
+
       if (launchMode == _MaximaLaunchMode.joinServer) {
         await joinConfirmation.waitForJoin(
           instance,
@@ -219,7 +237,31 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
 
       _finishSuccess();
     } on Object catch (error, stackTrace) {
+      final instance = launchedInstance;
+      if (instance != null) {
+        await _stopFailedLaunch(instance, reason: '$error');
+      }
       _handleLaunchError(error, stackTrace);
+    }
+  }
+
+  Future<void> _stopFailedLaunch(
+    MaximaGameInstance instance, {
+    required String reason,
+  }) async {
+    _logger.warning(
+      'DIRECT_STAGE[maxima.dialog.launch.rollback] '
+      'pid=${instance.pid} dedicated=${instance.isDedicated} reason=$reason',
+    );
+    try {
+      await sl.get<MaximaInstanceService>().stopInstance(instance);
+    } on Object catch (error, stackTrace) {
+      _logger.severe(
+        'DIRECT_STAGE[maxima.dialog.launch.rollback_failed] '
+        'pid=${instance.pid}',
+        error,
+        stackTrace,
+      );
     }
   }
 
@@ -251,10 +293,10 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
   }
 
   void _handleLaunchError(Object error, StackTrace stackTrace) {
-    final message = _launchErrorMessage(error);
+    final message = safeDiagnostic(_launchErrorMessage(error));
     _logger.severe(
       'DIRECT_STAGE[maxima.dialog.launch.error] message=$message',
-      error,
+      null,
       stackTrace,
     );
 
@@ -273,13 +315,6 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
             builder: (_) => const MaximaGameLocatorDialog(),
           ),
         );
-      } else if (error.message.contains('remote io error')) {
-        unawaited(
-          showKyberDialog(
-            context: navigatorKey.currentContext!,
-            builder: (_) => const KyberAntiVirusExclusion(),
-          ),
-        );
       } else if (error.message.contains('invalid redirect')) {
         unawaited(
           showKyberDialog(
@@ -288,54 +323,13 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
           ),
         );
       }
-
-      NotificationService.showNotification(
-        message: Localization.current.text(
-          'maxima.failedToStartGame',
-          params: {'message': error.message},
-        ),
-        severity: InfoBarSeverity.error,
-      );
-    } else if (error is PanicException) {
-      unawaited(
-        showKyberDialog(
-          context: navigatorKey.currentContext!,
-          builder: (context) {
-            final l10n = context.l10n;
-            return KyberContentDialog(
-              title: Text(l10n.text('maxima.failedToStartGameTitle')),
-              content: Text(
-                error.message,
-                style: const TextStyle(
-                  fontFamily: FontFamily.battlefrontUI,
-                  fontSize: 17,
-                ),
-              ),
-              actions: [
-                KyberButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  text: l10n.text('common.close'),
-                ),
-              ],
-            );
-          },
-        ),
-      );
-    } else {
-      NotificationService.showNotification(
-        message: Localization.current.text(
-          'maxima.failedToStartGame',
-          params: {'message': '$error'},
-        ),
-        severity: InfoBarSeverity.error,
-      );
+    }
+    if (widget.initializeRequest?.hasJoinServer() != true) {
+      NotificationService.error(message: FailureArea.launch.describe(message));
     }
 
-    unawaited(Sentry.captureException(error, stackTrace: stackTrace));
-    Logger.root.severe(
-      'Failed to start game: $error',
-      error,
-      stackTrace,
+    unawaited(
+      Sentry.captureException(Exception(message), stackTrace: stackTrace),
     );
     _finishFailure(message);
   }

@@ -65,7 +65,7 @@ void ServerPlayerSetUnlock(ServerPlayer* player, const Guid& guid, bool value)
 __int64 InitUnlockArrayHk(__int64 a1, ServerPlayer* player)
 {
     static const auto trampoline = HookManager::Call(InitUnlockArrayHk);
-    if (!g_program->m_server->IsRunning() || player->IsAIPlayer())
+    if (!g_program->m_server->m_onlineMode || !g_program->m_server->IsRunning() || player->IsAIPlayer())
     {
         return trampoline(a1, player);
     }

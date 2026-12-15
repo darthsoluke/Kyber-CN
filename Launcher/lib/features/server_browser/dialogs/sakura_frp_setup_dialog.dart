@@ -1,9 +1,18 @@
+import 'package:kyber_launcher/features/server_browser/services/sakura_node_latency.dart';
+import 'package:kyber_launcher/core/services/user_failure.dart';
+import 'dart:async';
+
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:kyber_launcher/core/config/colors.dart';
+import 'package:flutter/services.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
-import 'package:kyber_launcher/core/services/notification_service.dart';
+import 'package:kyber_launcher/features/server_browser/services/sakura_frp_api_service.dart';
+import 'package:kyber_launcher/features/server_browser/services/sakura_host_service.dart';
+import 'package:kyber_launcher/features/server_host/services/external_dedicated_host_service.dart';
+import 'package:kyber_launcher/features/server_host/services/public_invite_controller.dart';
+import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class SakuraFrpSetupDialog extends StatefulWidget {
   const SakuraFrpSetupDialog({super.key});
@@ -13,281 +22,371 @@ class SakuraFrpSetupDialog extends StatefulWidget {
 }
 
 class _SakuraFrpSetupDialogState extends State<SakuraFrpSetupDialog> {
-  late bool enabled;
-  late TextEditingController apiBaseUrlController;
-  late TextEditingController apiTokenController;
-  late TextEditingController nodeOverridesController;
-  late TextEditingController manualEndpointsController;
-  late TextEditingController cachedEndpointsController;
+  final host = sl.get<ExternalDedicatedHostService>();
+  final keyInput = TextEditingController();
+  bool loading = true;
+  SakuraAccount? account;
+  List<SakuraFrpTunnel> tunnels = [];
+  final latency = <int, int?>{};
+  int scanId = 0;
+  bool shareMods = false;
+
+  void _measure() {
+    final id = ++scanId;
+    setState(latency.clear);
+    unawaited(
+      SakuraNodeLatency.scan(
+        nodes,
+        cancelled: () => !mounted || scanId != id,
+        report: (key, value) => setState(() => latency[key] = value),
+      ),
+    );
+  }
+
+  List<SakuraFrpNode> _orderedNodes() {
+    final sorted = [...nodes];
+    if (latency.length == nodes.length) {
+      sorted.sort((a, b) {
+        final delta = (latency[a.id] ?? 100000) - (latency[b.id] ?? 100000);
+        return delta == 0 ? a.id.compareTo(b.id) : delta;
+      });
+    }
+    return sorted;
+  }
+
+  String _latencyText(SakuraFrpNode n) {
+    if (!latency.containsKey(n.id)) return '…';
+    final ms = latency[n.id];
+    return ms == null ? context.l10n.text('invite.unmeasured') : '$ms ms';
+  }
+
+  String? error;
+  List<SakuraFrpNode> nodes = [];
+  SakuraFrpNode? node;
+  bool copied = false;
 
   @override
   void initState() {
     super.initState();
-    enabled = Preferences.sakuraFrp.enabled;
-    apiBaseUrlController = TextEditingController(
-      text: Preferences.sakuraFrp.apiBaseUrl,
-    );
-    apiTokenController = TextEditingController(
-      text: Preferences.sakuraFrp.apiToken,
-    );
-    nodeOverridesController = TextEditingController(
-      text: Preferences.sakuraFrp.nodeHostOverrides,
-    );
-    manualEndpointsController = TextEditingController(
-      text: Preferences.sakuraFrp.manualEndpoints,
-    );
-    cachedEndpointsController = TextEditingController(
-      text: Preferences.sakuraFrp.cachedEndpoints,
-    );
+    unawaited(_login(saved: true));
+  }
+
+  Future<void> _login({bool saved = false}) async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final token = saved
+          ? await Preferences.sakuraFrp.readToken()
+          : keyInput.text.trim();
+      if (!mounted) return;
+      if (token.isEmpty) {
+        if (!saved) error = 'invite.loginFailed';
+        return;
+      }
+      final api = SakuraFrpApiService(token: token);
+      final name = await api.account();
+      if (!mounted) return;
+      if (!saved) await Preferences.sakuraFrp.saveToken(token);
+      if (!mounted) return;
+      account = name;
+      keyInput.clear();
+      if (host.state.isRunning) {
+        final choices = await api.listNodes();
+        tunnels = await api.listTunnels();
+        if (!mounted) return;
+        nodes = choices.values
+            .where(
+              (n) =>
+                  n.usableBy(name) &&
+                  (n.acceptsNew || tunnels.any((t) => t.node == n.id)),
+            )
+            .toList();
+        node = null;
+        shareMods = false;
+        if (nodes.isEmpty) error = 'tunnel.none';
+        _measure();
+      }
+    } on Object catch (e) {
+      error = account == null
+          ? FailureArea.sakuraLogin.key(e)
+          : FailureArea.sakuraNode.key(e);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _logout() async {
+    try {
+      await Preferences.sakuraFrp.saveToken('');
+    } on Object {
+      if (mounted) setState(() => error = 'failure.signOut');
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      ++scanId;
+      account = null;
+      tunnels = [];
+      latency.clear();
+      node = null;
+      error = null;
+      nodes = [];
+    });
+  }
+
+  Future<void> _publish() async {
+    final state = host.state;
+    if (!state.isRunning || node == null || loading) return;
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final token = await Preferences.sakuraFrp.readToken();
+      if (!mounted ||
+          host.state.startedAt != state.startedAt ||
+          !host.state.isRunning)
+        return;
+      if (token.isEmpty) throw StateError('Missing account');
+      final plan = SakuraHostPlan(
+        node: node!,
+        gamePort: state.port!,
+        mods: state.modSyncEnabled && shareMods,
+      );
+      unawaited(
+        host.sharing.connect(plan, token, SakuraFrpApiService(token: token)),
+      );
+    } on Object catch (e) {
+      error = FailureArea.sakuraLogin.key(e);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
   }
 
   @override
   void dispose() {
-    apiBaseUrlController.dispose();
-    apiTokenController.dispose();
-    nodeOverridesController.dispose();
-    manualEndpointsController.dispose();
-    cachedEndpointsController.dispose();
+    keyInput.dispose();
     super.dispose();
   }
 
-  void _save() {
-    final l10n = context.l10n;
-    final apiBaseUrl = apiBaseUrlController.text.trim();
-    if (apiBaseUrl.isEmpty || Uri.tryParse(apiBaseUrl)?.hasScheme != true) {
-      NotificationService.error(
-        message: l10n.text('sakuraFrp.enterValidApiBaseUrl'),
-      );
-      return;
-    }
-
-    Preferences.sakuraFrp.enabled = enabled;
-    Preferences.sakuraFrp.apiBaseUrl = apiBaseUrl;
-    Preferences.sakuraFrp.apiToken = apiTokenController.text.trim();
-    Preferences.sakuraFrp.nodeHostOverrides = nodeOverridesController.text;
-    Preferences.sakuraFrp.manualEndpoints = manualEndpointsController.text;
-    Preferences.sakuraFrp.cachedEndpoints = cachedEndpointsController.text;
-    Navigator.of(context).pop(true);
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return KyberContentDialog(
-      title: Text(l10n.text('sakuraFrp.dialogTitle')),
-      constraints: const BoxConstraints(
-        maxWidth: 720,
-        maxHeight: 760,
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              l10n.text('sakuraFrp.description'),
-              style: const TextStyle(
-                color: kWhiteColor,
-                height: 1.25,
-              ),
-            ),
-            const SizedBox(height: 14),
-            _GuideCard(
-              title: l10n.text('sakuraFrp.hostGuideTitle'),
-              lines: [
-                l10n.text('sakuraFrp.hostGuideGame'),
-                l10n.text('sakuraFrp.hostGuideMetadata'),
-                l10n.text('sakuraFrp.hostGuideClient'),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([host, host.sharing]),
+    builder: (context, _) {
+      final t = context.l10n.text;
+      final channel = host.sharing;
+      final online = channel.endpoint;
+      final active = host.state.isRunning;
+      final plan = !active || node == null
+          ? null
+          : SakuraHostPlan(
+              node: node!,
+              gamePort: host.state.port!,
+              mods: host.state.modSyncEnabled && shareMods,
+            );
+      final enough =
+          plan != null && account != null && plan.fits(account!.limit, tunnels);
+      final free = account == null
+          ? 0
+          : (account!.limit - tunnels.length).clamp(0, account!.limit);
+      return KyberContentDialog(
+        decorativeTitle: false,
+        title: const Text('SakuraFRP'),
+        constraints: BoxConstraints(
+          maxWidth: 570,
+          maxHeight: active && account != null && online == null ? 635 : 355,
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (online != null) ...[
+                SelectableText(online.toEndpointLine()),
+                const SizedBox(height: 12),
+                KyberButton(
+                  text: t(copied ? 'tunnel.copied' : 'tunnel.copy'),
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: online.toEndpointLine()),
+                    );
+                    if (mounted) setState(() => copied = true);
+                  },
+                ),
+              ] else if (loading || channel.busy) ...[
+                Text(
+                  t(
+                    loading
+                        ? 'invite.checkAccount'
+                        : channel.phase == InvitePhase.preparing
+                        ? 'invite.preparing'
+                        : 'invite.connecting',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const ProgressBar(),
+              ] else if (account == null) ...[
+                HyperlinkButton(
+                  onPressed: () => launchUrl(
+                    Uri.parse('https://www.natfrp.com/user/profile'),
+                    mode: LaunchMode.externalApplication,
+                  ),
+                  child: Text(t('invite.getKey')),
+                ),
+                const SizedBox(height: 12),
+                KyberInput(
+                  controller: keyInput,
+                  isSensitive: true,
+                  placeholder: t('sakuraFrp.apiTokenPlaceholder'),
+                  onFieldSubmitted: (_) => _login(),
+                ),
+              ] else ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        account!.name,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (active)
+                      Text(
+                        t(
+                          'invite.slots',
+                          params: {'free': free, 'limit': account!.limit},
+                        ),
+                      ),
+                    const SizedBox(width: 10),
+                    HyperlinkButton(
+                      onPressed: _logout,
+                      child: Text(t('common.logout')),
+                    ),
+                  ],
+                ),
+                if (active && nodes.isNotEmpty) ...[
+                  Row(
+                    children: [
+                      Expanded(child: Text(t('invite.latency'))),
+                      HyperlinkButton(
+                        onPressed: latency.length == nodes.length
+                            ? _measure
+                            : null,
+                        child: Text(t('invite.recheck')),
+                      ),
+                    ],
+                  ),
+                  SizedBox(
+                    height: 193,
+                    child: ListView(
+                      children: [
+                        for (final n in _orderedNodes())
+                          ListTile.selectable(
+                            key: ValueKey(n.id),
+                            selected: node == n,
+                            onPressed: () => setState(() {
+                              node = n;
+                              if (n.mainland) shareMods = false;
+                              copied = false;
+                              error = null;
+                            }),
+                            title: Text(
+                              n.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: Text(_latencyText(n)),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (host.state.modSyncEnabled) ...[
+                    Checkbox(
+                      checked: shareMods,
+                      content: Text(t('invite.downloads')),
+                      onChanged: node == null || node!.mainland
+                          ? null
+                          : (value) =>
+                                setState(() => shareMods = value == true),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      t(
+                        shareMods
+                            ? 'invite.shareMods'
+                            : node?.mainland == true
+                            ? 'invite.mainland'
+                            : 'invite.preinstall',
+                      ),
+                    ),
+                  ],
+                  if (plan != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      t(
+                        enough
+                            ? 'invite.newSlots'
+                            : !node!.acceptsNew
+                            ? 'invite.nodeFull'
+                            : 'invite.short',
+                        params: {
+                          'need': plan.requiredSlots(tunnels),
+                          'free': free,
+                        },
+                      ),
+                      style: TextStyle(
+                        color: enough ? Colors.green : Colors.orange,
+                      ),
+                    ),
+                  ],
+                ],
               ],
-            ),
-            const SizedBox(height: 14),
-            Checkbox(
-              checked: enabled,
-              onChanged: (value) => setState(() => enabled = value ?? false),
-              content: Text(l10n.text('sakuraFrp.enabled')),
-            ),
-            const SizedBox(height: 14),
-            _LabeledField(
-              label: l10n.text('sakuraFrp.apiBaseUrl'),
-              child: KyberInput(
-                controller: apiBaseUrlController,
-                placeholder: 'https://api.natfrp.com/v4',
-              ),
-            ),
-            const SizedBox(height: 12),
-            _LabeledField(
-              label: l10n.text('sakuraFrp.apiToken'),
-              child: KyberInput(
-                controller: apiTokenController,
-                isSensitive: true,
-                placeholder: l10n.text('sakuraFrp.apiTokenPlaceholder'),
-              ),
-            ),
-            const SizedBox(height: 6),
-            _HelpText(l10n.text('sakuraFrp.apiHelp')),
-            const SizedBox(height: 12),
-            _LabeledField(
-              label: l10n.text('sakuraFrp.nodeOverrides'),
-              child: _MultilineBox(
-                controller: nodeOverridesController,
-                placeholder: '1=idea-leaper-1.natfrp.io',
-              ),
-            ),
-            const SizedBox(height: 6),
-            _HelpText(l10n.text('sakuraFrp.nodeOverrideHelp')),
-            const SizedBox(height: 12),
-            _LabeledField(
-              label: l10n.text('sakuraFrp.manualEndpoints'),
-              child: _MultilineBox(
-                controller: manualEndpointsController,
-                placeholder: l10n.text('sakuraFrp.manualExample'),
-              ),
-            ),
-            const SizedBox(height: 6),
-            _HelpText(l10n.text('sakuraFrp.manualHelp')),
-            const SizedBox(height: 12),
-            _LabeledField(
-              label: l10n.text('sakuraFrp.savedEndpoints'),
-              child: _MultilineBox(
-                controller: cachedEndpointsController,
-                placeholder: l10n.text('sakuraFrp.savedEndpointsPlaceholder'),
-              ),
-            ),
-            const SizedBox(height: 6),
-            _HelpText(l10n.text('sakuraFrp.savedHelp')),
-            const SizedBox(height: 12),
-            Text(
-              l10n.text('sakuraFrp.portHint'),
-              style: const TextStyle(
-                color: kInactiveColor,
-                height: 1.25,
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        KyberButton(
-          text: l10n.text('common.cancel'),
-          onPressed: () => Navigator.of(context).pop(false),
-        ),
-        KyberButton(
-          text: l10n.text('common.save'),
-          onPressed: _save,
-        ),
-      ],
-    );
-  }
-}
-
-class _GuideCard extends StatelessWidget {
-  const _GuideCard({
-    required this.title,
-    required this.lines,
-  });
-
-  final String title;
-  final List<String> lines;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.35),
-        border: Border.all(color: kDefaultActiveColor.withValues(alpha: 0.6)),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              color: kDefaultActiveColor,
-              fontWeight: FontWeight.w800,
-            ),
+              if (!loading &&
+                  !channel.busy &&
+                  (error ?? channel.errorKey) != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  t((error ?? channel.errorKey)!),
+                  style: TextStyle(color: Colors.orange),
+                ),
+              ],
+            ],
           ),
-          const SizedBox(height: 8),
-          for (final line in lines) ...[
-            Text(
-              line,
-              style: const TextStyle(color: kWhiteColor, height: 1.25),
+        ),
+        actions: [
+          if (!loading && !channel.active && account == null)
+            KyberButton(text: t('invite.login'), onPressed: _login),
+          if (!loading &&
+              !channel.active &&
+              active &&
+              account != null &&
+              nodes.isNotEmpty &&
+              !enough)
+            KyberButton(
+              text: t('common.refresh'),
+              onPressed: () => _login(saved: true),
             ),
-            const SizedBox(height: 4),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _HelpText extends StatelessWidget {
-  const _HelpText(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: kInactiveColor,
-        height: 1.25,
-      ),
-    );
-  }
-}
-
-class _LabeledField extends StatelessWidget {
-  const _LabeledField({
-    required this.label,
-    required this.child,
-  });
-
-  final String label;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      label: label,
-      textField: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(
-              label,
-              style: const TextStyle(
-                color: kWhiteColor,
-                fontWeight: FontWeight.w700,
-              ),
+          if (!loading && !channel.active && active && account != null)
+            KyberButton(
+              text: t(nodes.isEmpty ? 'common.retry' : 'invite.publish'),
+              onPressed: nodes.isEmpty
+                  ? () => _login(saved: true)
+                  : !enough
+                  ? null
+                  : _publish,
             ),
+          if (channel.active)
+            KyberButton(
+              text: t(channel.busy ? 'common.cancel' : 'invite.disconnect'),
+              onPressed: channel.disconnect,
+            ),
+          KyberButton(
+            text: t('common.close'),
+            onPressed: () => Navigator.of(context).pop(true),
           ),
-          child,
         ],
-      ),
-    );
-  }
-}
-
-class _MultilineBox extends StatelessWidget {
-  const _MultilineBox({
-    required this.controller,
-    required this.placeholder,
-  });
-
-  final TextEditingController controller;
-  final String placeholder;
-
-  @override
-  Widget build(BuildContext context) {
-    return TextBox(
-      controller: controller,
-      placeholder: placeholder,
-      minLines: 3,
-      maxLines: 5,
-    );
-  }
+      );
+    },
+  );
 }

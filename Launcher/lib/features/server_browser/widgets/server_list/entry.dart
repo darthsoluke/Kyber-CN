@@ -86,46 +86,45 @@ class ServerListEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hovered = hoveredIndex == index + 1;
     final serverInfo = server is ServerGroup
         ? (server as ServerGroup).getPreferredServer()
         : server as Server;
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      decoration: BoxDecoration(
-        border: Border(
-          top: index == 0
-              ? BorderSide(color: hovered ? kActiveColor : decoColor, width: 2)
-              : BorderSide.none,
-          left: BorderSide(
-            color: hovered ? kActiveColor : decoColor,
-            width: 2,
+    return ButtonBuilder(
+      onClick:
+          onClick ??
+          () => context.read<ServerBrowserCubit>().selectServer(server),
+      onEvent: onHover,
+      builder: (context, focusOrHover) {
+        final hovered = hoveredIndex == index + 1 || focusOrHover;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          decoration: BoxDecoration(
+            border: Border(
+              top: index == 0
+                  ? BorderSide(
+                      color: hovered ? kActiveColor : decoColor,
+                      width: 2,
+                    )
+                  : BorderSide.none,
+              left: BorderSide(
+                color: hovered ? kActiveColor : decoColor,
+                width: 2,
+              ),
+              right: BorderSide(
+                color: hovered ? kActiveColor : decoColor,
+                width: 2,
+              ),
+              bottom: BorderSide(
+                color: hovered || hoveredIndex == index + 2
+                    ? kActiveColor
+                    : decoColor,
+                width: 2,
+              ),
+            ),
           ),
-          right: BorderSide(
-            color: hovered ? kActiveColor : decoColor,
-            width: 2,
-          ),
-          bottom: BorderSide(
-            color: hovered || hoveredIndex == index + 2
-                ? kActiveColor
-                : decoColor,
-            width: 2,
-          ),
-        ),
-      ),
-      child: SizedBox(
-        height: 65,
-        child: GestureDetector(
-          onTap:
-              onClick ??
-              () {
-                context.read<ServerBrowserCubit>().selectServer(server);
-              },
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            onEnter: (_) => onHover(true),
-            onExit: (_) => onHover.call(false),
+          child: SizedBox(
+            height: 65,
             child: AnimatedDefaultTextStyle(
               duration: const Duration(milliseconds: 150),
               style: TextStyle(
@@ -255,8 +254,8 @@ class ServerListEntry extends StatelessWidget {
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -296,30 +295,17 @@ class _JoinButtonState extends State<_JoinButton> {
             server: widget.server,
             ignoreInstalled: widget.enabledDownload,
           );
-          return GestureDetector(
-            onTap: canJoin
+          return CustomIconButton(
+            onPressed: canJoin
                 ? () {
                     context.read<ServerBrowserCubit>()
                       ..selectServer(widget.server)
-                      ..joinServer(enabledDownload: widget.enabledDownload);
+                      ..joinServer(
+                        enabledDownload: widget.enabledDownload,
+                      );
                   }
                 : null,
-            child: Builder(
-              builder: (context) {
-                return CustomIconButton(
-                  onPressed: canJoin
-                      ? () {
-                          context.read<ServerBrowserCubit>()
-                            ..selectServer(widget.server)
-                            ..joinServer(
-                              enabledDownload: widget.enabledDownload,
-                            );
-                        }
-                      : null,
-                  iconData: FluentIcons.play_solid,
-                );
-              },
-            ),
+            iconData: FluentIcons.play_solid,
           );
         },
       ),

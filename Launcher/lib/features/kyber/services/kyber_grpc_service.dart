@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:grpc/grpc.dart';
 import 'package:kyber/gen/Proto/kyber_interface.pbgrpc.dart'
@@ -89,6 +91,11 @@ class KyberGRPCServer {
   }
 
   Future<void> start() async {
+    if (_server != null) {
+      _logger.fine('gRPC server is already running');
+      return;
+    }
+
     _logger.info('Starting gRPC server');
     _server = Server.create(
       services: [
@@ -100,13 +107,15 @@ class KyberGRPCServer {
     );
 
     final port = await KyberNetworkHelper.findAvailablePort();
-    await _server?.serve(port: port);
+    await _server?.serve(address: InternetAddress.loopbackIPv4, port: port);
     ProcessEnv.set('KYBER_LAUNCHER_PORT', port.toString());
 
     _logger.info('Server listening on port $port');
   }
 
-  void dispose() {
-    _server?.shutdown();
+  Future<void> dispose() async {
+    final server = _server;
+    _server = null;
+    await server?.shutdown();
   }
 }

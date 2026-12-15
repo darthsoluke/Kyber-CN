@@ -1,4 +1,10 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
+import 'dart:io';
+
 import 'package:collection/collection.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:kyber_launcher/features/navigation_bar/helper/drag_and_drop_handler.dart';
+import 'package:kyber_launcher/features/launcher_mode/providers/launcher_mode_cubit.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/material.dart' as mt;
 import 'package:flutter/services.dart';
@@ -50,7 +56,8 @@ class _ModsPageState extends State<ModsPage> {
   @override
   void initState() {
     super.initState();
-    _initCategoryIndex();
+    if (!context.read<LauncherModeCubit>().state.isDedicatedOnly)
+      _initCategoryIndex();
   }
 
   void _initCategoryIndex() {
@@ -495,9 +502,33 @@ class _Header extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        _TabSelector(pageIndex: pageIndex, onPageChanged: onPageChanged),
+        if (!context.read<LauncherModeCubit>().state.isDedicatedOnly)
+          _TabSelector(pageIndex: pageIndex, onPageChanged: onPageChanged),
         if (pageIndex == 0) ...[
-          const SizedBox(width: 20),
+          const SizedBox(width: 10),
+          KyberButton(
+            text: context.l10n.text('mods.importLocal'),
+            icon: const Icon(mt.Icons.add),
+            onPressed: () async {
+              final picked = await FilePicker.platform.pickFiles(
+                type: FileType.custom,
+                allowMultiple: true,
+                allowedExtensions: [
+                  'fbmod',
+                  'fbcollection',
+                  'kbcollection',
+                  'zip',
+                  '7z',
+                  'rar',
+                ],
+              );
+              if (picked == null || !context.mounted) return;
+              await DragAndDropHandler.importFiles(
+                picked.paths.whereType<String>().map(File.new).toList(),
+              );
+            },
+          ),
+          const SizedBox(width: 10),
           _ModActionButtons(),
         ],
         const SizedBox(width: 20),
@@ -640,9 +671,12 @@ class _ModActionButtons extends StatelessWidget {
 class _QuickActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    final isAdmin = context.read<MaximaCubit>().state.isEntitled(
-      .admin,
-    );
+    final dedicated = context.read<LauncherModeCubit>().state.isDedicatedOnly;
+    final isAdmin =
+        !dedicated &&
+        context.read<MaximaCubit>().state.isEntitled(
+          .admin,
+        );
 
     return SizedBox(
       width: 80,
@@ -651,7 +685,7 @@ class _QuickActions extends StatelessWidget {
         onChanged: (value) => _handleAction(value),
         tabs: [
           const Icon(mt.Icons.folder),
-          const Icon(mt.Icons.settings),
+          if (!dedicated) const Icon(mt.Icons.settings),
           if (isAdmin) const Icon(mt.Icons.add),
         ],
       ),
@@ -664,7 +698,7 @@ class _QuickActions extends StatelessWidget {
         try {
           await PathLauncherService.openDirectory(ModService.getBasePath());
         } catch (e) {
-          NotificationService.error(message: 'Failed to open mods folder: $e');
+          NotificationService.error(message: FailureArea.folder.describe(e));
         }
       case 1:
         router.go('/settings?index=1');

@@ -334,7 +334,10 @@ __int64 ClientStateChangeHk(__int64 inst, ClientState currentClientState, Client
     }
     else if (currentClientState == ClientState_Ingame)
     {
-        g_program->GetAPI()->GetLauncherInterface()->OnServerJoined();
+        if (server->m_runningHosted || g_program->m_client->m_connected)
+        {
+            g_program->GetAPI()->GetLauncherInterface()->OnServerJoined();
+        }
         g_program->m_allowInteraction = true;
         if (server->m_runningHosted)
         {

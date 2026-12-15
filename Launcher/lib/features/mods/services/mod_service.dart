@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -19,22 +20,18 @@ class ModService with ChangeNotifier {
     _mods = mods ?? [];
     _hiddenMods = hiddenMods ?? [];
 
-    if (mods != null) {
-      refreshCompleter.complete();
-    }
-
     if (Preferences.general.setup) {
-      watchDirectory();
+      unawaited(watchDirectory());
     }
   }
 
   static final Logger _logger = Logger('mod_service');
+  static const String serverHostedCacheDirectory = '.kyber_server_mods';
 
   late List<FrostyMod> _hiddenMods;
   late List<FrostyMod> _mods;
 
-  Completer<void> refreshCompleter = Completer();
-  Completer<void> _enqueueCompleter = Completer();
+  Future<void>? _refreshing;
 
   StreamSubscription<Object?>? _modFileSubscription;
 
@@ -48,8 +45,9 @@ class ModService with ChangeNotifier {
   static Future<void> setBasePath(String path) async {
     Preferences.general.modsPath = path;
     if (sl.isReadySync<ModService>()) {
-      sl.get<ModService>().refresh();
-      sl.get<ModService>().watchDirectory();
+      final service = sl.get<ModService>();
+      await service.refresh();
+      await service.watchDirectory();
     }
   }
 
@@ -64,7 +62,7 @@ class ModService with ChangeNotifier {
 
   @override
   void dispose() {
-    _modFileSubscription?.cancel();
+    unawaited(_modFileSubscription?.cancel());
     super.dispose();
   }
 
@@ -81,65 +79,55 @@ class ModService with ChangeNotifier {
     return modsByCategory;
   }
 
-  Future<void> refresh({bool enqueue = false}) async {
-    if (!refreshCompleter.isCompleted) {
-      if (_enqueuedRefresh) {
-        _logger.info('Refresh already enqueued, skipping');
-        return _enqueueCompleter.future;
-      }
-
-      if (!enqueue) {
-        _logger.info('Refresh already in progress, waiting for completion');
-
-        if (_enqueuedRefresh) {
-          return _enqueueCompleter.future;
-        }
-
-        await refreshCompleter.future;
-        _enqueueCompleter = Completer();
-
-        _enqueuedRefresh = true;
-
-        final future = refresh(enqueue: true).then((_) {
-          if (!_enqueueCompleter.isCompleted) {
-            _enqueueCompleter.complete();
-            _enqueuedRefresh = false;
-          }
-        });
-
-        return future;
-      }
-
-      await refreshCompleter.future;
+  Future<void> refresh() {
+    if (_refreshing != null) {
+      _enqueuedRefresh = true;
+      return _refreshing!;
     }
-
-    _logger.info('Refreshing mods');
-
-    refreshCompleter = Completer<void>();
-
-    final dir = ModService.getBasePathAsDir();
-    if (!dir.existsSync()) {
-      await setBasePath(FileHelper.getModsDirectory().path);
-      NotificationService.error(message: 'Resetting mods directory...');
-    }
-
-    final x = await Future.wait([_loadMods(), _loadCollections()]);
-    _mods = [
-      ...x[0].where((e) => !extension(e.filename, 2).contains('.bsm')),
-      ...x[1],
-    ];
-    _hiddenMods = x[0]
-        .where((e) => extension(e.filename, 2).contains('.bsm'))
-        .toList();
-
-    if (!refreshCompleter.isCompleted) {
-      refreshCompleter.complete();
-    }
-
-    notifyListeners();
+    return _refreshing = _refreshUntilCurrent();
   }
 
-  void watchDirectory() {
+  Future<void> _refreshUntilCurrent() async {
+    try {
+      do {
+        _enqueuedRefresh = false;
+        await _refresh();
+      } while (_enqueuedRefresh);
+    } finally {
+      _refreshing = null;
+    }
+  }
+
+  Future<void> _refresh() async {
+    _logger.info('Refreshing mods');
+
+    try {
+      final dir = ModService.getBasePathAsDir();
+      if (!dir.existsSync()) {
+        final fallback = FileHelper.getModsDirectory();
+        await fallback.create(recursive: true);
+        Preferences.general.modsPath = fallback.path;
+        NotificationService.error(
+          message: Localization.current.text('failure.modReset'),
+        );
+      }
+
+      final x = await Future.wait([_loadMods(), _loadCollections()]);
+      _mods = [
+        ...x[0].where((e) => !extension(e.filename, 2).contains('.bsm')),
+        ...x[1],
+      ];
+      _hiddenMods = x[0]
+          .where((e) => extension(e.filename, 2).contains('.bsm'))
+          .toList();
+      notifyListeners();
+    } catch (error, stackTrace) {
+      _logger.severe('Failed to refresh mods', error, stackTrace);
+      rethrow;
+    }
+  }
+
+  Future<void> watchDirectory() async {
     try {
       final dir = getBasePathAsDir();
       if (!dir.existsSync()) {
@@ -149,14 +137,20 @@ class ModService with ChangeNotifier {
 
       if (_modFileSubscription != null) {
         _logger.warning('Cancelling previous file subscription');
-        _modFileSubscription?.cancel();
+        await _modFileSubscription?.cancel();
       }
 
       _logger.info('Watching directory for changes');
       _modFileSubscription =
           StreamTransformer.fromBind(
             (s) => s.debounce(const Duration(seconds: 2)),
-          ).bind(dir.watch()).listen((event) {
+          ).bind(dir.watch(recursive: true)).listen((event) {
+            if (event is! FileSystemEvent) {
+              return;
+            }
+            if (_isServerHostedCachePath(event.path, dir.path)) {
+              return;
+            }
             if (event is FileSystemCreateEvent &&
                     event.path.contains('com.bbflight.background_downloader') ||
                 event is FileSystemModifyEvent &&
@@ -171,27 +165,32 @@ class ModService with ChangeNotifier {
             }
 
             _logger.fine('Detected file system event: $event');
-            refresh();
+            unawaited(
+              refresh().catchError((Object error, StackTrace stackTrace) {
+                _logger.severe(
+                  'Failed to refresh after a Mod directory change',
+                  error,
+                  stackTrace,
+                );
+              }),
+            );
           });
     } catch (e, s) {
       _logger.severe('Failed to watch directory:', e, s);
-      Sentry.captureException(e, stackTrace: s);
-      NotificationService.error(message: 'Failed to watch mods directory');
+      unawaited(Sentry.captureException(e, stackTrace: s));
+      NotificationService.error(
+        message: Localization.current.text('failure.modWatch'),
+      );
     }
   }
 
   Future<bool> hasDuplicates() async {
-    final uniqueMods = mods.toSet();
-    if (uniqueMods.length == mods.length) {
-      return true;
-    }
-
-    return false;
+    return mods.toSet().length != mods.length;
   }
 
   Future<List<FrostyMod>> getDuplicates() async {
-    final uniqueMods = mods.toSet();
-    return mods.where((element) => !uniqueMods.contains(element)).toList();
+    final seen = <FrostyMod>{};
+    return mods.where((mod) => !seen.add(mod)).toList(growable: false);
   }
 
   static Future<ModService> getInstance([Directory? baseDir]) async {
@@ -206,7 +205,9 @@ class ModService with ChangeNotifier {
     final dir = baseDir ?? ModService.getBasePathAsDir();
     if (!dir.existsSync()) {
       await setBasePath(FileHelper.getModsDirectory().path);
-      NotificationService.error(message: 'Resetting mods directory...');
+      NotificationService.error(
+        message: Localization.current.text('failure.modReset'),
+      );
     }
 
     final time = DateTime.now();
@@ -233,8 +234,9 @@ class ModService with ChangeNotifier {
   static Future<List<FrostyMod>> _loadMods([Directory? baseDir]) async {
     baseDir ??= getBasePathAsDir();
     final entities = await baseDir
-        .list(recursive: true)
+        .list(recursive: true, followLinks: false)
         .whereType<File>()
+        .where((file) => !_isServerHostedCachePath(file.path, baseDir!.path))
         .toList();
 
     const cores = 2;
@@ -304,24 +306,42 @@ class ModService with ChangeNotifier {
     sl.get<LevelDeclarationService>().set(modEntries);
     stopwatch.stop();
     _logger.info(
-      'Loaded ${modEntries.length} mods with custom level data in ${stopwatch.elapsedMilliseconds} ms',
+      'Loaded ${modEntries.length} mods with custom level data in '
+      '${stopwatch.elapsedMilliseconds} ms',
     );
 
     return mods;
   }
 
   static Future<List<FrostyMod>> _loadCollections([Directory? baseDir]) async {
-    final entities = await (baseDir ?? getBasePathAsDir())
-        .list(recursive: true)
-        .where((e) => e is File && e.path.endsWith('.fbcollection'))
+    final resolvedBaseDir = baseDir ?? getBasePathAsDir();
+    final entities = await resolvedBaseDir
+        .list(recursive: true, followLinks: false)
+        .where(
+          (entity) =>
+              entity is File &&
+              entity.path.toLowerCase().endsWith('.fbcollection') &&
+              !_isServerHostedCachePath(entity.path, resolvedBaseDir.path),
+        )
         .toList();
     return compute(
       _loadCollectionsI,
       [
-        (baseDir ?? getBasePathAsDir()).path,
+        resolvedBaseDir.path,
         entities.map((e) => e.path).toList(),
       ],
     );
+  }
+
+  static bool _isServerHostedCachePath(String candidate, String basePath) {
+    final relativePath = relative(
+      normalize(candidate),
+      from: normalize(basePath),
+    );
+    final segments = split(relativePath);
+    return segments.isNotEmpty &&
+        (segments.first.toLowerCase() == serverHostedCacheDirectory ||
+            segments.first.startsWith('.kyber-import-'));
   }
 }
 
@@ -329,7 +349,7 @@ Future<List<FrostyMod>> _loadCollectionsI(List<dynamic> args) async {
   final loadedCollections = <FrostyMod>[];
   final y = List<String>.from(
     args[1] as List<String>,
-  ).where((x) => x.endsWith('.fbcollection')).toList();
+  ).where((x) => x.toLowerCase().endsWith('.fbcollection')).toList();
   await Future.forEach(y, (String element) async {
     try {
       final file = await File(element).open();
@@ -351,7 +371,7 @@ Future<List<FrostyMod>> _loadModsI(List<dynamic> args) async {
   final loadedMods = <FrostyMod>[];
   final y = List<String>.from(
     args[1] as List<String>,
-  ).where((x) => x.endsWith('.fbmod')).toList();
+  ).where((x) => x.toLowerCase().endsWith('.fbmod')).toList();
 
   await Future.forEach(y, (String x) async {
     try {

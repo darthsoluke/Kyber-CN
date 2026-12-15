@@ -3,36 +3,57 @@ import 'dart:io';
 import 'package:kyber_collection/kyber_collection.dart';
 import 'package:path/path.dart';
 
+final class ModReadException implements Exception {
+  const ModReadException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class ModHelper {
   ModHelper._();
 
   static List<FrostyMod> filterGameplayMods(List<FrostyMod> mods) {
-    return mods.where((mod) => ['gameplay', 'maps', 'map'].contains(mod.details.category.toLowerCase())).toList();
+    return mods
+        .where(
+          (mod) => [
+            'gameplay',
+            'maps',
+            'map',
+          ].contains(mod.details.category.toLowerCase()),
+        )
+        .toList();
   }
 
   static List<FrostyMod> expandMods(List<FrostyMod> mods) {
-    final mods = <FrostyMod>[];
+    final expandedMods = <FrostyMod>[];
     for (final mod in mods) {
       if (!mod.isCollection) {
-        mods.add(mod);
-      } else {
-        for (final modPath in getCollectionMods(mod)) {
-          final mod = File(modPath);
-          if (!mod.existsSync()) {
-            continue;
-          }
+        expandedMods.add(mod);
+        continue;
+      }
 
-          final frostyMod = ModReader(mod.openSync(), modPath).readMod();
-          if (frostyMod == null) {
-            continue;
-          }
-
-          mods.add(frostyMod);
+      for (final modPath in getCollectionMods(mod)) {
+        if (extension(modPath).toLowerCase() == '.fbcollection') {
+          throw ModReadException(
+            'Nested Frosty collections are not supported: $modPath',
+          );
         }
+
+        final expandedMod = _readFrostyMod(modPath);
+        if (expandedMod.isCollection) {
+          throw ModReadException(
+            'Nested Frosty collections are not supported: $modPath',
+          );
+        }
+
+        expandedMods.add(expandedMod);
       }
     }
 
-    return mods;
+    return expandedMods;
   }
 
   static List<String> getCollectionMods(FrostyMod mod) {
@@ -41,34 +62,51 @@ class ModHelper {
       return mod.mods ?? [];
     }
 
-    return mod.mods?.map((e) => join(dirname(mod.filename), e)).toList() ?? [];
+    return mod.mods
+            ?.map(
+              (path) => isAbsolute(path)
+                  ? normalize(path)
+                  : join(collectionDirName, path),
+            )
+            .toList() ??
+        [];
   }
 
   static List<FrostyMod> readFrostyMods(List<String> modPaths) {
-    final fbMods = <FrostyMod>[];
-    for (final mod in modPaths) {
-      final modFile = File(mod);
-      if (!modFile.existsSync()) {
-        continue;
-      }
+    return modPaths.map(_readFrostyMod).toList(growable: false);
+  }
 
-      final modExtension = extension(mod);
-      late FrostyMod? frostyMod;
-      if (modExtension == '.fbmod') {
-        frostyMod = ModReader(modFile.openSync(), mod).readMod();
-      } else if (modExtension == '.fbcollection') {
-        frostyMod = FrostyCollectionReader(modFile.openSync(), mod).readMod();
-      } else {
-        continue;
-      }
-
-      if (frostyMod == null) {
-        continue;
-      }
-
-      fbMods.add(frostyMod);
+  static FrostyMod _readFrostyMod(String modPath) {
+    final modFile = File(modPath);
+    if (!modFile.existsSync()) {
+      throw ModReadException('Frosty Mod file does not exist: $modPath');
     }
 
-    return fbMods;
+    final modExtension = extension(modPath).toLowerCase();
+    if (modExtension != '.fbmod' && modExtension != '.fbcollection') {
+      throw ModReadException('Unsupported Frosty Mod file: $modPath');
+    }
+
+    try {
+      final frostyMod = switch (modExtension) {
+        '.fbmod' => ModReader(modFile.openSync(), modPath).readMod(),
+        '.fbcollection' => FrostyCollectionReader(
+          modFile.openSync(),
+          modPath,
+        ).readMod(),
+        _ => null,
+      };
+      if (frostyMod == null) {
+        throw ModReadException('Failed to parse Frosty Mod file: $modPath');
+      }
+
+      return frostyMod;
+    } on ModReadException {
+      rethrow;
+    } on Object catch (error) {
+      throw ModReadException(
+        'Failed to parse Frosty Mod file $modPath: $error',
+      );
+    }
   }
 }

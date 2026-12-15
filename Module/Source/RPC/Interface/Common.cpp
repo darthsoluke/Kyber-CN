@@ -11,6 +11,7 @@
 
 #include <FastDelegate.h>
 #include <mutex>
+#include <chrono>
 
 namespace Kyber
 {
@@ -19,28 +20,29 @@ using grpc::StatusCode;
 
 using namespace kyber_interface;
 
-ServerUnaryReactor* CommonInterfaceService::GetInfo(
-    CallbackServerContext* context, const kyber_common::Empty* request, kyber_interface::CommonState* response)
+namespace
 {
-    ServerUnaryReactor* reactor = context->DefaultReactor();
+std::mutex stateMutex;
+kyber_interface::CommonState dedicatedState;
 
-    if (g_program->m_server->IsRunning() && g_program->m_server->m_serverInstance != nullptr)
+void ReadServerState(Server* programServer, kyber_interface::ServerState* server)
+{
+    server->set_id(programServer->m_serverId);
+    if (programServer->m_creationInfo)
     {
-        kyber_interface::ServerState* server = response->mutable_server();
-        server->set_id(g_program->m_server->m_serverId);
-        if (g_program->m_server->m_creationInfo)
+        server->set_port(programServer->m_creationInfo->port);
+    }
+
+    server->mutable_levelsetup()->set_map(programServer->m_currentLevel);
+    server->mutable_levelsetup()->set_mode(programServer->m_currentMode);
+
+    server->set_maprotationindex(0);
+
+    if (programServer->m_playerManager != nullptr)
+    {
+        for (ServerPlayer* player : programServer->m_playerManager->m_players)
         {
-            server->set_port(g_program->m_server->m_creationInfo->port);
-        }
-
-        server->mutable_levelsetup()->set_map(g_program->m_server->m_currentLevel);
-        server->mutable_levelsetup()->set_mode(g_program->m_server->m_currentMode);
-
-        server->set_maprotationindex(0);
-
-        for (ServerPlayer* player : g_program->m_server->m_playerManager->m_players)
-        {
-            if (player->IsAIPlayer())
+            if (player == nullptr || player->IsAIPlayer())
             {
                 continue;
             }
@@ -51,13 +53,80 @@ ServerUnaryReactor* CommonInterfaceService::GetInfo(
             protoPlayer->set_teamid(player->m_teamId);
         }
     }
-    else if (g_program->m_client->m_connected)
+}
+}
+
+void CommonInterfaceService::ClearDedicatedState()
+{
+    std::lock_guard<std::mutex> guard(stateMutex);
+    dedicatedState.Clear();
+}
+
+// Only the simulation thread may dereference Frostbite player pointers.
+void CommonInterfaceService::PublishDedicatedState()
+{
+    static auto next = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    auto* server = g_program->m_server;
+    if (now < next || !server->m_levelLoaded || !server->m_serverInstance)
     {
-        response->mutable_client()->set_serverid(g_program->m_client->m_currentServerId);
+        return;
+    }
+    next = now + std::chrono::milliseconds(500);
+    kyber_interface::CommonState snapshot;
+    ReadServerState(server, snapshot.mutable_server());
+    std::lock_guard<std::mutex> guard(stateMutex);
+    dedicatedState.Swap(&snapshot);
+}
+
+ServerUnaryReactor* CommonInterfaceService::GetInfo(
+    CallbackServerContext* context, const kyber_common::Empty* request, kyber_interface::CommonState* response)
+{
+    ServerUnaryReactor* reactor = context->DefaultReactor();
+
+    Program* program = g_program;
+    if (program == nullptr)
+    {
+        reactor->Finish(Status(StatusCode::UNAVAILABLE, "Module initialization is still in progress"));
+        return reactor;
+    }
+
+    const ModLoadingStatus modLoadingStatus = program->GetModLoadingStatus();
+    if (modLoadingStatus.state == ModLoadingState::Initializing)
+    {
+        reactor->Finish(Status(StatusCode::UNAVAILABLE, "Mod loading is still in progress"));
+        return reactor;
+    }
+    if (modLoadingStatus.state == ModLoadingState::Failed)
+    {
+        reactor->Finish(Status(StatusCode::FAILED_PRECONDITION, modLoadingStatus.error));
+        return reactor;
+    }
+
+    if (program->m_isDedicatedServer)
+    {
+        {
+            std::lock_guard<std::mutex> guard(stateMutex);
+            response->CopyFrom(dedicatedState);
+        }
+        reactor->Finish(Status::OK);
+        return reactor;
+    }
+
+    Server* programServer = program->m_server;
+    Client* programClient = program->m_client;
+    if (programServer != nullptr && programServer->IsRunning() && programServer->m_serverInstance != nullptr)
+    {
+        kyber_interface::ServerState* server = response->mutable_server();
+        ReadServerState(programServer, server);
+    }
+    else if (programClient != nullptr && programClient->m_connected)
+    {
+        response->mutable_client()->set_serverid(programClient->m_currentServerId);
     }
 
     bool vivoxInitialized =
-        g_program->m_client->m_voipManager != nullptr && !g_program->m_client->m_voipManager->GetRenderDevices().empty();
+        programClient != nullptr && programClient->m_voipManager != nullptr && !programClient->m_voipManager->GetRenderDevices().empty();
     response->set_vivoxinitialized(vivoxInitialized);
 
     reactor->Finish(Status::OK);

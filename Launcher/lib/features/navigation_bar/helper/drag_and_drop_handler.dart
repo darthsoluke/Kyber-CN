@@ -1,3 +1,5 @@
+import 'package:kyber_launcher/core/i18n/localization.dart';
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -29,7 +31,7 @@ class DragAndDropHandler {
     applicationId: 'application/octet-stream;extension=kbcollection',
   );
   static const frostyCollectionFormat = CustomValueFormat(
-    applicationId: 'application/octet-stream;extension=fbcolletion',
+    applicationId: 'application/octet-stream;extension=fbcollection',
   );
 
   static List<DataFormat> get supportedFormats => [
@@ -49,33 +51,46 @@ class DragAndDropHandler {
       if (item.canProvide(Formats.uri) || item.canProvide(Formats.fileUri)) {
         _handleURI(item);
       } else if (item.canProvide(frostyFileFormat) ||
-          item.canProvide(frostyCollectionFormat)) {
-        _readFilePath(item).then(_copyFile);
-      } else if (item.canProvide(kyberCollectionFileFormat)) {
-        unawaited(
-          _readFilePath(item).then((file) async {
-            final collection = await ModCollection.readCollection(file);
-            await showKyberDialog(
-              context: navigatorKey.currentContext!,
-              builder: (_) => CollectionImportDialog(collection: collection),
-            );
-          }),
-        );
-      } else if (item.canProvide(Formats.fileUri)) {
-        _readFilePath(item).then(_installZip);
+          item.canProvide(frostyCollectionFormat) ||
+          item.canProvide(kyberCollectionFileFormat)) {
+        await importFiles([await _readFilePath(item)]);
       }
     }
   }
 
+  static Future<void> importFiles(List<File> files) async {
+    final service = await sl.getAsync<ModService>();
+    for (final file in files) {
+      try {
+        final ext = path.extension(file.path).toLowerCase();
+        if (ext == '.kbcollection') {
+          final collection = await ModCollection.readCollection(file);
+          await showKyberDialog(
+            context: navigatorKey.currentContext!,
+            builder: (_) => CollectionImportDialog(collection: collection),
+          );
+        } else if (ext == '.fbmod' || ext == '.fbcollection') {
+          await _copyFile(file);
+        } else {
+          await _installZip(file);
+        }
+      } on Object catch (error) {
+        NotificationService.error(
+          message:
+              '${path.basename(file.path)}: ${FailureArea.importMod.describe(error)}',
+        );
+      }
+    }
+    await service.refresh();
+  }
+
   static Future<void> _installZip(File file) async {
     if (file.statSync().size > _largeFileSizeBytes) {
-      NotificationService.info(
-        message: 'Extracting large file, this may take a while',
-      );
+      NotificationService.info(message: 'Extracting large file…');
     }
-
     final extractor = ArchiveExtractor(basePath: ModService.getBasePath());
-    await extractor.extract(file.path, deleteSource: false);
+    final result = await extractor.extract(file.path, deleteSource: false);
+    if (!result.success) throw StateError(result.error ?? 'Extraction failed');
 
     final fileName = path.basename(file.path);
     Logger.root.info('Installed mod: $fileName');
@@ -97,6 +112,9 @@ class DragAndDropHandler {
   static Future<void> _copyFile(File file) async {
     final fileName = path.basename(file.path);
     final targetPath = path.join(ModService.getBasePath(), fileName);
+    if (await File(targetPath).exists()) {
+      throw FileSystemException('Already installed', fileName);
+    }
     await Isolate.run(() => file.copy(targetPath));
     NotificationService.success(
       message: 'Successfully copied $fileName',
@@ -118,31 +136,8 @@ class DragAndDropHandler {
           return;
         }
 
-        final isPath = uri.scheme == 'file' || Platform.isMacOS;
-
-        if (isPath &&
-            File(Uri.decodeFull(uri.toFilePath())).existsSync() &&
-            uri.toFilePath().endsWith('.kbcollection')) {
-          final collection = await ModCollection.readCollection(
-            File(uri.toFilePath()),
-          );
-          await showKyberDialog(
-            context: navigatorKey.currentContext!,
-            builder: (_) => CollectionImportDialog(collection: collection),
-          );
-          return;
-        } else if (isPath && File(Uri.decodeFull(uri.toFilePath())).existsSync()) {
-          final file = File(Uri.decodeFull(uri.toFilePath()));
-          if (file.path.endsWith('fbmod') ||
-              file.path.endsWith('fbcollection')) {
-            return _copyFile(file);
-          }
-
-          NotificationService.info(
-            message: 'Installing zip, this may take a while',
-          );
-
-          return _installZip(file);
+        if (uri.scheme == 'file') {
+          return importFiles([File.fromUri(uri)]);
         }
 
         if (uri.host == 'www.nexusmods.com' &&
@@ -157,7 +152,7 @@ class DragAndDropHandler {
             headRequest = await Dio().head<Object>(uri.toString());
           } catch (e) {
             NotificationService.showNotification(
-              message: 'Failed to download file',
+              message: Localization.current.text('failure.download'),
               severity: InfoBarSeverity.error,
             );
             Logger.root.severe('Failed to download file', e);
@@ -172,7 +167,7 @@ class DragAndDropHandler {
           final contentType = headRequest.headers.value('content-type');
           if (!allowedTypes.contains(contentType)) {
             NotificationService.showNotification(
-              message: 'Invalid file type',
+              message: Localization.current.text('failure.invalidFile'),
               severity: InfoBarSeverity.error,
             );
             return;

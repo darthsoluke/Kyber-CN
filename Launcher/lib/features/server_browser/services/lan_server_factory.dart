@@ -70,13 +70,9 @@ class LanServerFactory {
 
   Server fromDiscovery(Map<String, dynamic> data, String address) {
     final advertisedAddress = (data['address'] as String?)?.trim();
-    final resolvedAddress =
-        advertisedAddress != null && advertisedAddress.isNotEmpty
-        ? advertisedAddress
-        : address;
     return _fromMetadataPayload(
       data,
-      resolvedAddress: resolvedAddress,
+      resolvedAddress: address,
       sourceAddress: address,
       stage: 'discovery',
       advertisedAddress: advertisedAddress,
@@ -93,6 +89,10 @@ class LanServerFactory {
   }) {
     final authMode =
         data['authMode'] as String? ?? LanServerAuthMode.offline.value;
+    final parsedAuthMode = LanServerAuthMode.parse(authMode);
+    final joinable =
+        parsedAuthMode != LanServerAuthMode.unavailable &&
+        (data['joinable'] as bool? ?? true);
     final advertisedId = data['serverId'] as String? ?? '';
     final port =
         portOverride ??
@@ -100,7 +100,7 @@ class LanServerFactory {
         LanServerProtocol.defaultGamePort;
     final metadata = LanServerMetadata.discovery(
       authMode: authMode,
-      joinable: data['joinable'] as bool? ?? true,
+      joinable: joinable,
       address: resolvedAddress,
       dedicated: data['dedicated'] as bool? ?? false,
     );
@@ -140,7 +140,10 @@ class LanServerFactory {
       ip: resolvedAddress,
       port: port,
       description: data['description'] as String? ?? '',
-      meta: metadata.toMetaEntries(),
+      meta: [
+        ...metadata.toMetaEntries(),
+        ..._modSyncMetaEntries(data, resolvedAddress: resolvedAddress),
+      ],
       region: '',
       mapImageHash: '',
     );
@@ -154,5 +157,70 @@ class LanServerFactory {
       'joinable=${metadata.joinable} port=$port mods=${mods.length}',
     );
     return server;
+  }
+
+  List<MapEntry<String, String>> _modSyncMetaEntries(
+    Map<String, dynamic> data, {
+    required String resolvedAddress,
+  }) {
+    final raw = data['modSync'];
+    if (raw is! Map) {
+      return const [];
+    }
+
+    final enabled = raw['enabled'] == true;
+    final rawPort = raw['port'];
+    final port = switch (rawPort) {
+      int value => value,
+      String value => int.tryParse(value),
+      _ => null,
+    };
+    final effectivePort = port != null && port > 0 && port <= 65535
+        ? port
+        : LanServerProtocol.defaultModSyncPort;
+    var baseUrl = (raw['baseUrl'] as String? ?? '').trim();
+    baseUrl = _rewriteModSyncHost(baseUrl, resolvedAddress);
+    if (enabled && baseUrl.isEmpty && resolvedAddress.trim().isNotEmpty) {
+      baseUrl = Uri(
+        scheme: 'http',
+        host: resolvedAddress.trim(),
+        port: effectivePort,
+      ).toString().replaceFirst(RegExp(r'/$'), '');
+    }
+    var manifestUrl = (raw['manifestUrl'] as String? ?? '').trim();
+    manifestUrl = _rewriteModSyncHost(manifestUrl, resolvedAddress);
+    if (enabled && manifestUrl.isEmpty && baseUrl.isNotEmpty) {
+      manifestUrl = '$baseUrl/manifest.json';
+    }
+
+    return [
+      MapEntry(LanServerMetadata.modSyncEnabledKey, enabled ? '1' : '0'),
+      MapEntry(
+        LanServerMetadata.modSyncManifestUrlKey,
+        manifestUrl,
+      ),
+      MapEntry(
+        LanServerMetadata.modSyncManifestSha256Key,
+        raw['manifestSha256'] as String? ?? '',
+      ),
+      MapEntry(
+        LanServerMetadata.modSyncBaseUrlKey,
+        baseUrl,
+      ),
+    ];
+  }
+
+  String _rewriteModSyncHost(String rawUrl, String resolvedAddress) {
+    if (rawUrl.isEmpty || resolvedAddress.trim().isEmpty) {
+      return rawUrl;
+    }
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return rawUrl;
+    }
+    return uri.replace(host: resolvedAddress.trim()).toString();
   }
 }

@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'dart:async';
 
 import 'package:collection/collection.dart';
@@ -32,7 +33,7 @@ class ServerListCubit extends Cubit<ServerListState> {
         .timeout(
           const Duration(seconds: 5),
           onTimeout: () {
-            NotificationService.error(message: 'Failed to load friends list');
+            NotificationService.error(message: Localization.current.text('failure.friends'));
             _friends = [];
             loadServers();
           },

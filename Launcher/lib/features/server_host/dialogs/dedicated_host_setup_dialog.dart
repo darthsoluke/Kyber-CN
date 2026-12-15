@@ -1,9 +1,7 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
-import 'dart:io';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:kyber_launcher/core/i18n/app_localizations.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/features/server_host/services/dedicated_host_user_config_service.dart';
 import 'package:kyber_launcher/injection_container.dart';
@@ -28,8 +26,9 @@ class _DedicatedHostSetupDialogState extends State<DedicatedHostSetupDialog> {
   bool _saving = false;
   bool _hasCredentials = false;
   bool _hasDenuvoToken = false;
-  DedicatedHostLicenseMode _licenseMode = DedicatedHostLicenseMode.refresh;
+  bool _advanced = false;
   String? _message;
+  Object? _loadError;
 
   @override
   void initState() {
@@ -46,27 +45,45 @@ class _DedicatedHostSetupDialogState extends State<DedicatedHostSetupDialog> {
   }
 
   Future<void> _load() async {
-    final hasCredentials = await _service.hasCredentials();
-    final hasDenuvoToken = await _service.hasDenuvoToken();
-    final detectedGamePath = _service.gamePath.isEmpty
-        ? _service.detectGamePath()
-        : _service.gamePath;
-    final detectedRuntimeRoot = _service.runtimeRoot.isEmpty
-        ? _service.detectRuntimeRoot()
-        : _service.runtimeRoot;
-
-    if (!mounted) {
-      return;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+        _message = null;
+      });
     }
 
-    setState(() {
-      _gamePathController.text = detectedGamePath ?? '';
-      _runtimeRootController.text = detectedRuntimeRoot ?? '';
-      _hasCredentials = hasCredentials;
-      _hasDenuvoToken = hasDenuvoToken;
-      _licenseMode = _service.licenseMode;
-      _loading = false;
-    });
+    try {
+      final hasCredentials = await _service.hasCredentials();
+      final hasDenuvoToken = await _service.hasDenuvoToken();
+      final detectedGamePath = _service.gamePath.isEmpty
+          ? _service.detectGamePath()
+          : _service.gamePath;
+      final detectedRuntimeRoot = _service.runtimeRoot.isEmpty
+          ? _service.detectRuntimeRoot()
+          : _service.runtimeRoot;
+
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _gamePathController.text = detectedGamePath ?? '';
+        _runtimeRootController.text = detectedRuntimeRoot ?? '';
+        _hasCredentials = hasCredentials;
+        _hasDenuvoToken = hasDenuvoToken;
+        _loading = false;
+      });
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _loadError = error;
+        _loading = false;
+      });
+    }
   }
 
   @override
@@ -78,100 +95,17 @@ class _DedicatedHostSetupDialogState extends State<DedicatedHostSetupDialog> {
       title: Text(l10n.text('settings.dedicatedHost.dialogTitle')),
       content: _loading
           ? const Center(child: ProgressRing())
+          : _loadError != null
+          ? _LoadFailure(
+              message: l10n.text(
+                'settings.dedicatedHost.loadFailed',
+                params: {'message': FailureArea.launch.describe(_loadError)},
+              ),
+            )
           : SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    l10n.text('settings.dedicatedHost.dialogDescription'),
-                    style: FluentTheme.of(context).typography.body?.copyWith(
-                      height: 1.25,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _InfoPanel(
-                    title: l10n.text('settings.dedicatedHost.authSession'),
-                    body: l10n.text('settings.dedicatedHost.authSessionHint'),
-                    action: Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        KyberButton(
-                          text: l10n.text(
-                            'settings.dedicatedHost.clearEaSession',
-                          ),
-                          onPressed: _saving ? null : _clearEaSession,
-                        ),
-                        if (_hasCredentials)
-                          KyberButton(
-                            text: l10n.text(
-                              'settings.dedicatedHost.clearLegacyCredentials',
-                            ),
-                            onPressed: _saving ? null : _clearCredentials,
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _InputLabel(
-                    text: l10n.text('settings.dedicatedHost.licenseMode'),
-                  ),
-                  ComboBox<DedicatedHostLicenseMode>(
-                    value: _licenseMode,
-                    isExpanded: true,
-                    items: const [DedicatedHostLicenseMode.refresh]
-                        .map(
-                          (mode) => ComboBoxItem<DedicatedHostLicenseMode>(
-                            value: mode,
-                            child: Text(_licenseModeLabel(l10n, mode)),
-                          ),
-                        )
-                        .toList(),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    l10n.text('settings.dedicatedHost.licenseModeHint'),
-                    style: FluentTheme.of(context).typography.caption?.copyWith(
-                      color: Colors.white.withValues(alpha: .64),
-                      height: 1.2,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _InputLabel(
-                    text: _hasDenuvoToken
-                        ? l10n.text(
-                            'settings.dedicatedHost.denuvoTokenPreserve',
-                          )
-                        : l10n.text('settings.dedicatedHost.denuvoToken'),
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: KyberInput(
-                          controller: _denuvoTokenController,
-                          isSensitive: true,
-                          placeholder: _hasDenuvoToken
-                              ? l10n.text(
-                                  'settings.dedicatedHost.denuvoTokenOptional',
-                                )
-                              : l10n.text(
-                                  'settings.dedicatedHost.'
-                                  'denuvoTokenPlaceholder',
-                                ),
-                        ),
-                      ),
-                      if (_hasDenuvoToken) ...[
-                        const SizedBox(width: 10),
-                        KyberButton(
-                          text: l10n.text(
-                            'settings.dedicatedHost.clearDenuvoToken',
-                          ),
-                          onPressed: _saving ? null : _clearDenuvoToken,
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 12),
                   _InputLabel(
                     text: l10n.text('settings.dedicatedHost.gamePath'),
                   ),
@@ -184,25 +118,78 @@ class _DedicatedHostSetupDialogState extends State<DedicatedHostSetupDialog> {
                     onBrowse: _pickGamePath,
                   ),
                   const SizedBox(height: 12),
-                  _InputLabel(
-                    text: l10n.text('settings.dedicatedHost.runtimeRoot'),
+                  Button(
+                    onPressed: () => setState(() => _advanced = !_advanced),
+                    child: Text(l10n.text('tunnel.advanced')),
                   ),
-                  _PathInputRow(
-                    controller: _runtimeRootController,
-                    placeholder: l10n.text(
-                      'settings.dedicatedHost.runtimeRootPlaceholder',
+                  if (_advanced) ...[
+                    const SizedBox(height: 16),
+                    _InfoPanel(
+                      title: l10n.text('settings.dedicatedHost.authSession'),
+                      body: l10n.text('settings.dedicatedHost.authSessionHint'),
+                      action: Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [
+                          KyberButton(
+                            text: l10n.text(
+                              'settings.dedicatedHost.clearEaSession',
+                            ),
+                            onPressed: _saving ? null : _clearEaSession,
+                          ),
+                          if (_hasCredentials)
+                            KyberButton(
+                              text: l10n.text(
+                                'settings.dedicatedHost.clearLegacyCredentials',
+                              ),
+                              onPressed: _saving ? null : _clearCredentials,
+                            ),
+                        ],
+                      ),
                     ),
-                    browseText: l10n.text('common.select'),
-                    onBrowse: _pickRuntimeRoot,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    l10n.text('settings.dedicatedHost.runtimeHint'),
-                    style: FluentTheme.of(context).typography.caption?.copyWith(
-                      color: Colors.white.withValues(alpha: .64),
-                      height: 1.2,
+                    const SizedBox(height: 12),
+                    _InputLabel(
+                      text: _hasDenuvoToken
+                          ? l10n.text(
+                              'settings.dedicatedHost.denuvoTokenPreserve',
+                            )
+                          : l10n.text('settings.dedicatedHost.denuvoToken'),
                     ),
-                  ),
+                    _AdaptiveInputActionRow(
+                      input: KyberInput(
+                        controller: _denuvoTokenController,
+                        isSensitive: true,
+                        placeholder: _hasDenuvoToken
+                            ? l10n.text(
+                                'settings.dedicatedHost.denuvoTokenOptional',
+                              )
+                            : l10n.text(
+                                'settings.dedicatedHost.'
+                                'denuvoTokenPlaceholder',
+                              ),
+                      ),
+                      action: _hasDenuvoToken
+                          ? KyberButton(
+                              text: l10n.text(
+                                'settings.dedicatedHost.clearDenuvoToken',
+                              ),
+                              onPressed: _saving ? null : _clearDenuvoToken,
+                            )
+                          : null,
+                    ),
+                    const SizedBox(height: 12),
+                    _InputLabel(
+                      text: l10n.text('settings.dedicatedHost.runtimeRoot'),
+                    ),
+                    _PathInputRow(
+                      controller: _runtimeRootController,
+                      placeholder: l10n.text(
+                        'settings.dedicatedHost.runtimeRootPlaceholder',
+                      ),
+                      browseText: l10n.text('common.select'),
+                      onBrowse: _pickRuntimeRoot,
+                    ),
+                  ],
                   if (_message != null) ...[
                     const SizedBox(height: 14),
                     Text(
@@ -215,20 +202,33 @@ class _DedicatedHostSetupDialogState extends State<DedicatedHostSetupDialog> {
                 ],
               ),
             ),
-      actions: [
-        KyberButton(
-          text: l10n.text('common.cancel'),
-          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-        ),
-        KyberButton(
-          text: l10n.text('settings.dedicatedHost.autoDetect'),
-          onPressed: _saving ? null : _autoDetect,
-        ),
-        KyberButton(
-          text: l10n.text('common.save'),
-          onPressed: _saving ? null : _save,
-        ),
-      ],
+      actions: _loadError != null
+          ? [
+              KyberButton(
+                text: l10n.text('common.cancel'),
+                onPressed: () => Navigator.of(context).pop(false),
+              ),
+              KyberButton(
+                text: l10n.text('common.retry'),
+                onPressed: _load,
+              ),
+            ]
+          : [
+              KyberButton(
+                text: l10n.text('common.cancel'),
+                onPressed: _saving || _loading
+                    ? null
+                    : () => Navigator.of(context).pop(false),
+              ),
+              KyberButton(
+                text: l10n.text('settings.dedicatedHost.autoDetect'),
+                onPressed: _saving || _loading ? null : _autoDetect,
+              ),
+              KyberButton(
+                text: l10n.text('common.save'),
+                onPressed: _saving || _loading ? null : _save,
+              ),
+            ],
     );
   }
 
@@ -272,37 +272,37 @@ class _DedicatedHostSetupDialogState extends State<DedicatedHostSetupDialog> {
   }
 
   Future<void> _save() async {
-    final l10n = context.l10n;
     setState(() {
       _saving = true;
       _message = null;
     });
 
     try {
-      _service.gamePath = _gamePathController.text;
-      _service.runtimeRoot = _runtimeRootController.text;
+      final gamePath = _gamePathController.text.trim();
+      final runtimeRoot = _runtimeRootController.text.trim();
+      final missing = await _service.missingLaunchRequirementsFor(
+        gamePath: gamePath,
+        runtimeRoot: runtimeRoot,
+      );
+      if (missing.isNotEmpty) {
+        if (mounted)
+          setState(() => _message = FailureArea.host.describe(missing.first));
+        return;
+      }
+
+      _service.gamePath = gamePath;
+      _service.runtimeRoot = runtimeRoot;
       await _service.saveLicenseSettings(
-        mode: DedicatedHostLicenseMode.refresh,
         denuvoToken: _denuvoTokenController.text,
         preserveDenuvoToken:
             _hasDenuvoToken && _denuvoTokenController.text.trim().isEmpty,
       );
-      final missing = await _service.missingLaunchRequirements();
-      if (missing.isNotEmpty) {
-        throw DedicatedHostConfigException(
-          l10n.text(
-            'settings.dedicatedHost.missing',
-            params: {'items': missing.join(', ')},
-          ),
-        );
-      }
-
       if (mounted) {
         Navigator.of(context).pop(true);
       }
     } on Object catch (e) {
       if (mounted) {
-        setState(() => _message = '$e');
+        setState(() => _message = FailureArea.host.describe(e));
       }
     } finally {
       if (mounted) {
@@ -323,21 +323,29 @@ class _DedicatedHostSetupDialogState extends State<DedicatedHostSetupDialog> {
     });
   }
 
-  void _clearEaSession() {
-    final authPath =
-        '${Platform.environment['APPDATA']}\\ArmchairDevelopers\\Maxima\\data\\auth.toml';
-    final authFile = File(authPath);
-    if (authFile.existsSync()) {
-      authFile.deleteSync();
-    }
-
-    if (!mounted) {
-      return;
-    }
-
+  Future<void> _clearEaSession() async {
     setState(() {
-      _message = context.l10n.text('settings.dedicatedHost.eaSessionCleared');
+      _saving = true;
+      _message = null;
     });
+    try {
+      await _service.clearMaximaSession();
+      if (mounted) {
+        setState(() {
+          _message = context.l10n.text(
+            'settings.dedicatedHost.eaSessionCleared',
+          );
+        });
+      }
+    } on Object {
+      if (mounted) {
+        setState(() => _message = context.l10n.text('failure.signOut'));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
   }
 
   Future<void> _clearDenuvoToken() async {
@@ -351,20 +359,6 @@ class _DedicatedHostSetupDialogState extends State<DedicatedHostSetupDialog> {
       _denuvoTokenController.clear();
       _message = null;
     });
-  }
-
-  String _licenseModeLabel(
-    AppLocalizations l10n,
-    DedicatedHostLicenseMode mode,
-  ) {
-    return switch (mode) {
-      DedicatedHostLicenseMode.reuse => l10n.text(
-        'settings.dedicatedHost.licenseModeReuse',
-      ),
-      DedicatedHostLicenseMode.refresh => l10n.text(
-        'settings.dedicatedHost.licenseModeRefresh',
-      ),
-    };
   }
 }
 
@@ -443,17 +437,66 @@ class _PathInputRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: KyberInput(
-            controller: controller,
-            placeholder: placeholder,
-          ),
-        ),
-        const SizedBox(width: 10),
-        KyberButton(text: browseText, onPressed: onBrowse),
-      ],
+    return _AdaptiveInputActionRow(
+      input: KyberInput(
+        controller: controller,
+        placeholder: placeholder,
+      ),
+      action: KyberButton(text: browseText, onPressed: onBrowse),
+    );
+  }
+}
+
+class _AdaptiveInputActionRow extends StatelessWidget {
+  const _AdaptiveInputActionRow({required this.input, this.action});
+
+  final Widget input;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final action = this.action;
+    if (action == null) {
+      return input;
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 520) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              input,
+              const SizedBox(height: 8),
+              Align(alignment: Alignment.centerLeft, child: action),
+            ],
+          );
+        }
+
+        return Row(
+          children: [
+            Expanded(child: input),
+            const SizedBox(width: 10),
+            action,
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _LoadFailure extends StatelessWidget {
+  const _LoadFailure({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: _InfoPanel(
+        title: context.l10n.text('host.progress.failed'),
+        body: message,
+      ),
     );
   }
 }

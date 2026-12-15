@@ -36,7 +36,7 @@ class _KyberDialogShapeClipper extends CustomClipper<Path> {
   }
 
   @override
-  bool shouldReclip(covariant CustomClipper oldClipper) {
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) {
     return true;
   }
 }
@@ -72,11 +72,13 @@ class KyberContentDialog extends StatefulWidget {
     this.actions,
     this.style,
     this.contentPadding,
+    this.decorativeTitle = true,
     this.constraints = kDefaultContentDialogConstraints,
   });
 
   /// The title of the dialog. Usually, a [Text] widget
   final Widget? title;
+  final bool decorativeTitle;
 
   /// The content of the dialog. Usually, a [Text] widget
   final Widget? content;
@@ -113,7 +115,9 @@ class _KyberContentDialogState extends State<KyberContentDialog>
     );
     Future.delayed(
       const Duration(milliseconds: 50),
-      () => _animationController.forward(),
+      () {
+        if (mounted) _animationController.forward();
+      },
     );
     super.initState();
   }
@@ -169,7 +173,7 @@ class _KyberContentDialogState extends State<KyberContentDialog>
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (widget.title != null)
+                                if (widget.decorativeTitle && widget.title != null)
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 5),
                                     child: DefaultTextStyle.merge(

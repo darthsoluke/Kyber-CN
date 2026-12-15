@@ -29,15 +29,16 @@ if ([string]::IsNullOrWhiteSpace($ModulePath)) {
         (Join-Path $Root 'artifacts\module'),
         (Join-Path $Root 'Launcher\build\windows\x64\runner\Release\module'),
         (Join-Path $Root 'Module\bazel-bin'),
-        (Join-Path $Root 'Launcher\build\windows\x64\runner\Debug\module'),
         (Join-Path $Root 'CLI\dev_build\module_runtime')
     )
     $validModulePaths = @()
     foreach ($candidate in $candidateModulePaths) {
         $candidateKyber = Join-Path $candidate 'Kyber.dll'
         $candidateVivox = Join-Path $candidate 'vivoxsdk.dll'
+        $candidateAggregation = Join-Path $candidate 'VanillaBundleAggregation.kb'
         if ((Test-Path -LiteralPath $candidateKyber -PathType Leaf) -and
-            (Test-Path -LiteralPath $candidateVivox -PathType Leaf)) {
+            (Test-Path -LiteralPath $candidateVivox -PathType Leaf) -and
+            (Test-Path -LiteralPath $candidateAggregation -PathType Leaf)) {
             $validModulePaths += [pscustomobject]@{
                 Path = $candidate
                 KyberTime = (Get-Item -LiteralPath $candidateKyber).LastWriteTimeUtc
@@ -54,8 +55,7 @@ if ([string]::IsNullOrWhiteSpace($ModulePath)) {
 if ([string]::IsNullOrWhiteSpace($CertificatePath)) {
     $candidateCertificatePaths = @(
         (Join-Path $ModulePath 'ca_root.pem'),
-        (Join-Path $Root 'Launcher\build\windows\x64\runner\Release\module\ca_root.pem'),
-        (Join-Path $Root 'Launcher\build\windows\x64\runner\Debug\module\ca_root.pem')
+        (Join-Path $Root 'Launcher\build\windows\x64\runner\Release\module\ca_root.pem')
     )
     foreach ($candidate in $candidateCertificatePaths) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
@@ -117,23 +117,31 @@ function Reset-OutputDirectory {
 
     $absoluteOutput = [System.IO.Path]::GetFullPath($Path)
     $absoluteRoot = [System.IO.Path]::GetFullPath($Root)
-    if (!$absoluteOutput.StartsWith($absoluteRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    $workspacePrefix = $absoluteRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    if (!$absoluteOutput.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw "OutputDirectory must stay inside the workspace: $absoluteOutput"
+    }
+
+    $current = $absoluteOutput
+    while ($current.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase) -or
+           $current.Equals($absoluteRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        if (Test-Path -LiteralPath $current) {
+            $attributes = (Get-Item -LiteralPath $current -Force).Attributes
+            if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "OutputDirectory cannot traverse a reparse point: $current"
+            }
+        }
+        if ($current.Equals($absoluteRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        $current = [System.IO.Path]::GetDirectoryName($current)
     }
 
     if (Test-Path -LiteralPath $absoluteOutput) {
         try {
             Remove-Item -LiteralPath $absoluteOutput -Recurse -Force
         } catch {
-            $removeError = $_
-            $quarantinePath = "$absoluteOutput.locked.$(Get-Date -Format 'yyyyMMdd_HHmmss_fff')"
-            Write-Warning "Could not delete existing dedicated package directory. Moving it aside: $quarantinePath"
-            try {
-                Move-Item -LiteralPath $absoluteOutput -Destination $quarantinePath -Force
-            } catch {
-                $moveError = $_
-                throw "Could not reset dedicated package directory: $absoluteOutput. Close any running dedicated package process first. Delete error: $($removeError.Exception.Message). Move error: $($moveError.Exception.Message)"
-            }
+            throw "Could not reset dedicated package directory: $absoluteOutput. Close any running dedicated package process first. Delete error: $($_.Exception.Message)"
         }
     }
     New-Item -ItemType Directory -Path $absoluteOutput -Force | Out-Null
@@ -146,6 +154,7 @@ Require-Directory $ModulePath 'Kyber module directory'
 $moduleDllPath = Join-Path $ModulePath 'Kyber.dll'
 Require-File $moduleDllPath 'Kyber.dll'
 Require-File (Join-Path $ModulePath 'vivoxsdk.dll') 'vivoxsdk.dll'
+Require-File (Join-Path $ModulePath 'VanillaBundleAggregation.kb') 'VanillaBundleAggregation.kb'
 Require-File $CertificatePath 'ca_root.pem'
 Require-File (Join-Path $PSScriptRoot 'run-dedicated.ps1') 'run-dedicated.ps1'
 if (!(Test-BinaryContainsAscii -Path $moduleDllPath -Text 'isDirectId')) {
@@ -166,14 +175,10 @@ $cliBundleOut = Join-Path $cliOut 'bundle'
 $cliBinOut = Join-Path $cliBundleOut 'bin'
 $cliLibOut = Join-Path $cliBundleOut 'lib'
 $latestRustRuntime = Join-Path $Root 'CLI\rust\target\release\rust_lib.dll'
-if (Test-Path -LiteralPath $latestRustRuntime -PathType Leaf) {
-    Copy-Item -LiteralPath $latestRustRuntime -Destination (Join-Path $cliLibOut 'rust_lib.dll') -Force
-} else {
-    Write-Warning "Latest CLI Rust runtime DLL was not found; using bundled runtime: $latestRustRuntime"
-}
+Require-File $latestRustRuntime 'CLI Rust runtime'
+Copy-Item -LiteralPath $latestRustRuntime -Destination (Join-Path $cliLibOut 'rust_lib.dll') -Force
 Copy-Item -LiteralPath (Join-Path $cliLibOut 'rust_lib.dll') -Destination (Join-Path $cliBinOut 'rust_lib.dll') -Force
-Require-RustRuntimeMarker -Path (Join-Path $cliBinOut 'rust_lib.dll') -Marker 'ActivationUI.exe'
-Require-RustRuntimeMarker -Path (Join-Path $cliBinOut 'rust_lib.dll') -Marker 'Activation64.dll'
+Require-RustRuntimeMarker -Path (Join-Path $cliBinOut 'rust_lib.dll') -Marker 'kyber_starwarsbattlefrontii.exe'
 $maximaFallbackDirectory = Join-Path $Root 'CLI\dev_build\cli_bundle\bundle\bin'
 foreach ($name in @('maxima-bootstrap.exe', 'maxima-service.exe')) {
     $target = Join-Path $cliBinOut $name
@@ -190,6 +195,7 @@ foreach ($name in @('maxima-bootstrap.exe', 'maxima-service.exe')) {
 }
 Copy-Item -LiteralPath (Join-Path $ModulePath 'Kyber.dll') -Destination $moduleOut -Force
 Copy-Item -LiteralPath (Join-Path $ModulePath 'vivoxsdk.dll') -Destination $moduleOut -Force
+Copy-Item -LiteralPath (Join-Path $ModulePath 'VanillaBundleAggregation.kb') -Destination $moduleOut -Force
 Copy-Item -LiteralPath $CertificatePath -Destination $moduleOut -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'run-dedicated.ps1') -Destination $scriptsOut -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'run-dedicated.cmd') -Destination $scriptsOut -Force
@@ -375,13 +381,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -NoExit -File "%~dp0scripts\jo
 $readme = @'
 # Kyber Windows Direct Host Package
 
-Launcher users:
-1. Run kyber_launcher.exe.
-2. Sign in through the normal EA/Maxima launcher flow if this machine has not signed in before.
-3. Open Settings > Accounts & Updates > BFII Dedicated Host.
-4. Select the BFII executable path and use the bundled dedicated_runtime folder.
-
-No credentials are included in this package. Direct EA/Maxima password login is disabled in shipping builds; the host uses the normal EA OAuth/Maxima session already stored by the Launcher.
+Open kyber_launcher.exe and choose Host. Use the EA account that owns the game.
+Hosting starts without a player. Use Join on this PC or connect from a second PC with the same release.
+For public hosting, choose Invite via SakuraFRP once the room is ready.
 
 Host machine:
 1. Edit `config\host.local.ps1`.
@@ -389,15 +391,7 @@ Host machine:
 3. Share the printed `Join address` with other Windows clients.
 4. Use `status-host.cmd`, `stop-host.cmd`, and `cleanup-host.cmd` to inspect, stop, or force-clean the host.
 
-Process cleanup:
-- `status-host.cmd` reports the managed host plus orphaned BFII/Kyber helper processes from failed or debug launches.
-- `cleanup-host.cmd` stops orphaned BFII, ActivationUI, kyber_cli, maxima-bootstrap, and MaximaBackgroundService state before a new host launch.
-- Launcher host startup passes `-CleanupOrphans` automatically, so accidental stale host/client processes are cleaned before startup.
-
-License mode:
-- `refresh` is the default. It uses the normal EA OAuth/Maxima session to regenerate the local BFII license before host startup.
-- `reuse` is an advanced option. It is faster, but stale or machine-mismatched licenses can fail with BFII activation errors.
-- `DenuvoToken` is an advanced optional override and is never printed by the scripts.
+Cleanup stops only the recorded instance for the selected port.
 
 Joining machine:
 1. Copy this package to the joining PC.
@@ -405,9 +399,10 @@ Joining machine:
 3. Run `join-server.cmd`.
 
 Network:
-- Open inbound UDP 25200 by default, or the selected host port, on the host firewall/router.
+- LAN uses the selected UDP game port and UDP 25249 for room discovery.
+- Mod distribution uses TCP 26212 when enabled. Never publish the management interface.
 - All players must use the same package/module build.
-- The host machine runs the BFII host process and cannot also run a local BFII player client at the same time.
+- Local players use loopback and do not need a public tunnel.
 '@
 Set-Content -LiteralPath (Join-Path $packageRoot 'README.md') -Value $readme -Encoding ascii
 

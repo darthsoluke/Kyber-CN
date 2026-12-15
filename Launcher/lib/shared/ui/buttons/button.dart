@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -23,9 +24,8 @@ class KyberButton extends StatefulWidget {
     this.child,
     this.highlighted = false,
     this.padding,
-    this.icon,
     super.key,
-  });
+  }) : icon = null;
 
   factory KyberButton.highlight({
     required void Function()? onPressed,
@@ -95,10 +95,10 @@ class _KyberButtonState extends State<KyberButton>
       parent: _controller,
       curve: Curves.easeInOut,
     );
-    _controller.animateTo(0);
-
     _focusNode.addListener(() {
-      setState(() {});
+      if (mounted) {
+        setState(() {});
+      }
     });
   }
 
@@ -109,8 +109,8 @@ class _KyberButtonState extends State<KyberButton>
     super.dispose();
   }
 
-  void setHover(bool hover) {
-    _controller.animateTo(hover ? 1 : 0);
+  void setHover({required bool hover}) {
+    unawaited(_controller.animateTo(hover ? 1 : 0));
   }
 
   bool get disabled => widget.onPressed == null;
@@ -134,9 +134,7 @@ class _KyberButtonState extends State<KyberButton>
               return;
             }
 
-            if (widget.onPressed != null) {
-              widget.onPressed!();
-            }
+            widget.onPressed?.call();
           },
           child: ClipPath(
             clipper: CurveClipper(),
@@ -150,11 +148,10 @@ class _KyberButtonState extends State<KyberButton>
               },
               actions: {
                 ActivateIntent: CallbackAction<ActivateIntent>(
-                  onInvoke: (ActivateIntent intent) => widget.onPressed!(),
+                  onInvoke: (_) => widget.onPressed?.call(),
                 ),
                 ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
-                  onInvoke: (ButtonActivateIntent intent) =>
-                      widget.onPressed!(),
+                  onInvoke: (_) => widget.onPressed?.call(),
                 ),
               },
               enabled: !disabled,
@@ -163,16 +160,17 @@ class _KyberButtonState extends State<KyberButton>
                 enabled: !disabled,
                 focusable: !disabled,
                 focused: _focusNode.hasFocus,
+                label: widget.text?.trim().isEmpty ?? true ? null : widget.text,
                 child: MouseRegion(
-                  onEnter: (event) => setHover(true),
-                  onExit: (event) => setHover(false),
+                  onEnter: (event) => setHover(hover: true),
+                  onExit: (event) => setHover(hover: false),
                   cursor: disabled
                       ? SystemMouseCursors.forbidden
                       : SystemMouseCursors.click,
                   child: BackdropFilter(
                     filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
                     child: ColoredBox(
-                      color: Colors.black.withOpacity(.4),
+                      color: Colors.black.withValues(alpha: .4),
                       child: CustomPaint(
                         painter: CurvePainter(
                           animation: _animation,
@@ -224,7 +222,9 @@ class _KyberButtonState extends State<KyberButton>
                                           widget.fontSize?.toDouble() ?? 16,
                                       shadows: [
                                         Shadow(
-                                          color: kActiveColor.withOpacity(0.5),
+                                          color: kActiveColor.withValues(
+                                            alpha: 0.5,
+                                          ),
                                           blurRadius: 5,
                                         ),
                                       ],
@@ -280,7 +280,7 @@ class CurveClipper extends CustomClipper<Path> {
   }
 
   @override
-  bool shouldReclip(covariant CustomClipper oldClipper) {
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) {
     return false;
   }
 }

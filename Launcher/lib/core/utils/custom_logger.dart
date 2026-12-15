@@ -1,3 +1,4 @@
+import 'package:kyber/diagnostics.dart';
 import 'dart:io';
 
 import 'package:archive/archive_io.dart';
@@ -11,7 +12,7 @@ import 'package:kyber_launcher/gen/rust/api/maxima.dart' as mx;
 import 'package:kyber_launcher/main.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart';
-import 'package:path_provider/path_provider.dart';
+import 'dart:convert';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
 class CustomLogger {
@@ -33,8 +34,9 @@ class CustomLogger {
         final errorMessage = record.error != null
             ? ' - ${record.error}${record.stackTrace != null ? ' \n\nStackTrace:\n${record.stackTrace}' : ''}'
             : '';
-        final message =
-            '${record.level.name} - [$loggerName] - ${record.message}$errorMessage';
+        final message = safeDiagnostic(
+          '${record.level.name} - [$loggerName] - ${record.message}$errorMessage',
+        );
 
         if (kDebugMode) {
           print(message);
@@ -74,7 +76,7 @@ class CustomLogger {
       };
 
       final loggerName = event.lbl.isEmpty ? 'root' : event.lbl;
-      Logger(loggerName).log(level, event.msg);
+      Logger(loggerName).log(level, safeDiagnostic(event.msg));
     });
   }
 
@@ -94,31 +96,26 @@ class CustomLogger {
       return;
     }
 
-    final documentsDirectory = await getApplicationDocumentsDirectory();
-
     final maximaLog = File(
       'C:/ProgramData/Maxima/Logs/MaximaBackgroundService.log',
     );
     final launcherLog = File(join(applicationDocumentsDirectory, 'log.txt'));
-    final crashDumpsDir = Directory(
-      '${documentsDirectory.path}\\STAR WARS Battlefront II\\CrashDumps',
-    );
-    var crashDumps = <File>[];
-    if (crashDumpsDir.existsSync()) {
-      crashDumps = crashDumpsDir.listSync().whereType<File>().toList()
-        ..sort(
-          (a, b) => a.statSync().modified.compareTo(b.statSync().modified),
-        );
-    }
-
     final encoder = ZipFileEncoder()..create(file.path);
 
+    Future<void> addText(File source, String name) async {
+      final data = utf8.decode(
+        await source.readAsBytes(),
+        allowMalformed: true,
+      );
+      encoder.addArchiveFile(ArchiveFile.string(name, safeLogExport(data)));
+    }
+
     if (maximaLog.existsSync()) {
-      await encoder.addFile(maximaLog, 'maxima-log.txt');
+      await addText(maximaLog, 'maxima-log.txt');
     }
 
     if (launcherLog.existsSync()) {
-      await encoder.addFile(launcherLog, 'launcher-log.txt');
+      await addText(launcherLog, 'launcher-log.txt');
     }
 
     if (Directory(
@@ -142,15 +139,11 @@ class CustomLogger {
               (a, b) => a.statSync().modified.compareTo(b.statSync().modified),
             );
       if (kyberLogs.isNotEmpty) {
-        await encoder.addFile(File(kyberLogs.last.path));
+        await addText(File(kyberLogs.last.path), 'kyber.log');
       }
 
       if (kyberServerLogs.isNotEmpty) {
-        await encoder.addFile(File(kyberServerLogs.last.path));
-      }
-
-      if (crashDumps.isNotEmpty) {
-        await encoder.addFile(File(crashDumps.last.path));
+        await addText(File(kyberServerLogs.last.path), 'kyber-server.log');
       }
     }
 
@@ -162,7 +155,7 @@ class CustomLogger {
   }
 
   static String getLogs() {
-    return _logFile.readAsStringSync();
+    return safeLogExport(_logFile.readAsStringSync());
   }
 
   static void _logToFile(String message) {

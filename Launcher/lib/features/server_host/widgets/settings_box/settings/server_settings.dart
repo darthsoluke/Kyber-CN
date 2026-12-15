@@ -1,20 +1,22 @@
+import 'package:kyber_launcher/core/services/app_settings.dart';
+import 'package:kyber_launcher/features/kyber/helper/kyber_server_helper.dart';
+import 'package:kyber_launcher/features/server_browser/services/lan_server_discovery_service.dart';
+import 'package:kyber_launcher/features/server_browser/services/direct_mod_sync_service.dart';
+import 'package:kyber_launcher/features/mods/services/mod_service.dart';
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_form_builder/flutter_form_builder.dart';
 import 'package:form_builder_validators/form_builder_validators.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
-import 'package:kyber_launcher/core/services/app_settings.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/features/maxima/models/maxima_game_instance.dart';
-import 'package:kyber_launcher/features/maxima/providers/maxima_cubit.dart';
 import 'package:kyber_launcher/features/maxima/services/maxima_instance_service.dart';
 import 'package:kyber_launcher/features/server_browser/dialogs/sakura_frp_setup_dialog.dart';
 import 'package:kyber_launcher/features/server_host/dialogs/dedicated_host_setup_dialog.dart';
-import 'package:kyber_launcher/features/server_host/services/dedicated_host_user_config_service.dart';
 import 'package:kyber_launcher/features/server_host/services/dedicated_server_network_service.dart';
 import 'package:kyber_launcher/features/server_host/services/external_dedicated_host_service.dart';
-import 'package:kyber_launcher/features/server_host/widgets/settings_box/server_settings_box.dart';
 import 'package:kyber_launcher/features/server_moderation/providers/moderation_cubit.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/ui.dart';
@@ -31,47 +33,72 @@ class ServerSettings extends StatelessWidget {
 
     return SuperListView(
       children: [
-        const _HostEnvironmentSettings(),
         if (lanOnly) const BfiiHostControlPanel(),
+        FormBuilderField<bool>(
+          name: 'onlineMode',
+          initialValue: lanOnly ? false : null,
+          builder: (onlineModeField) {
+            final onlineMode = onlineModeField.value ?? !lanOnly;
+            return KyberTable(
+              itemStyle: const TextStyle(fontSize: 17),
+              items: [
+                if (!lanOnly)
+                  KyberTableItem.custom(
+                    title: l10n.text('host.authMode'),
+                    builder: (hovered) {
+                      return KyberTableSwitch(
+                        hover: hovered,
+                        value: onlineMode,
+                        disabledText: l10n.text('host.offline'),
+                        enabledText: l10n.text('host.online'),
+                        onChanged: onlineModeField.didChange,
+                      );
+                    },
+                  ),
+                KyberTableItem.custom(
+                  title: l10n.text('host.maxPlayers'),
+                  builder: (hovered) {
+                    return FormBuilderField<int>(
+                      name: 'maxPlayers',
+                      builder: (field) {
+                        return KyberTableSlider(
+                          hover: hovered,
+                          min: 2,
+                          max: 64,
+                          value: field.value!,
+                          onChanged: field.didChange,
+                        );
+                      },
+                    );
+                  },
+                ),
+                KyberTableItem.custom(
+                  title: l10n.text('host.password'),
+                  builder: (hovered) {
+                    return KyberFormInputField(
+                      name: 'password',
+                      isSensitive: true,
+                      placeholder: l10n.text('host.passwordPlaceholder'),
+                      validator: FormBuilderValidators.compose(
+                        [
+                          FormBuilderValidators.maxLength(
+                            25,
+                            checkNullOrEmpty: false,
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            );
+          },
+        ),
         KyberSectionDropdown(
-          initialExpanded: true,
-          title: l10n.text('host.server.section'),
+          title: l10n.text('tunnel.advanced'),
           child: KyberTable(
             itemStyle: const TextStyle(fontSize: 17),
             items: [
-              KyberTableItem.custom(
-                title: l10n.text('host.authMode'),
-                builder: (hovered) {
-                  if (lanOnly) {
-                    return FormBuilderField<bool>(
-                      name: 'onlineMode',
-                      initialValue: false,
-                      builder: (_) => Text(
-                        l10n.text('host.dedicatedLanMode'),
-                        style: const TextStyle(fontSize: 17),
-                      ),
-                    );
-                  }
-
-                  return FormBuilderField<bool>(
-                    name: 'onlineMode',
-                    builder: (field) {
-                      final value = field.value ?? true;
-                      return GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => field.didChange(!value),
-                        child: KyberTableSwitch(
-                          hover: hovered,
-                          value: value,
-                          disabledText: l10n.text('host.offline'),
-                          enabledText: l10n.text('host.online'),
-                          onChanged: (value) => field.didChange(value),
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
               KyberTableItem.custom(
                 title: l10n.text('host.port'),
                 builder: (hovered) {
@@ -82,7 +109,10 @@ class ServerSettings extends StatelessWidget {
                       placeholder: l10n.text('host.portPlaceholder'),
                       validator: (value) {
                         final port = int.tryParse((value ?? '').toString());
-                        if (port == null || port <= 0 || port > 65535) {
+                        if (port == null ||
+                            port <= 0 ||
+                            port > 65535 ||
+                            port == 25249) {
                           return l10n.text('host.invalidPort');
                         }
 
@@ -92,305 +122,38 @@ class ServerSettings extends StatelessWidget {
                   );
                 },
               ),
-              KyberTableItem.custom(
-                title: l10n.text('host.maxPlayers'),
-                builder: (hovered) {
-                  return FormBuilderField<int>(
-                    name: 'maxPlayers',
-                    builder: (field) {
-                      return KyberTableSlider(
-                        hover: hovered,
-                        min: 2,
-                        max: 64,
-                        value: field.value!,
-                        onChanged: (value) {
-                          field.didChange(value);
-                          final maxPlayersField = hostingForm
-                              .currentState!
-                              .fields['maxSpectators']!;
-                          final maxPlayers = maxPlayersField.value as int;
-                          if (maxPlayers + value > 64) {
-                            hostingForm.currentState!.fields['maxSpectators']!
-                                .setValue(64 - value);
-                          }
-                        },
-                      );
-                    },
-                  );
-                },
-              ),
-              KyberTableItem.custom(
-                title: l10n.text('host.maxSpectators'),
-                builder: (hovered) {
-                  return FormBuilderField<int>(
-                    name: 'maxSpectators',
-                    builder: (field) {
-                      return KyberTableSlider(
-                        hover: hovered,
-                        min: 0,
-                        max: 62,
-                        value: field.value!,
-                        onChanged: (value) {
-                          field.didChange(value);
-                          final maxPlayersField =
-                              hostingForm.currentState!.fields['maxPlayers']!;
-                          final maxPlayers = maxPlayersField.value as int;
-                          if (maxPlayers + value > 64) {
-                            hostingForm.currentState!.fields['maxPlayers']!
-                                .setValue(64 - value);
-                          }
-                        },
-                      );
-                    },
-                  );
-                },
-              ),
-              KyberTableItem.switchButton(
-                title: l10n.text('host.proximityChat'),
-                value: true,
-                onChange: (value) async {
-                  NotificationService.notImplemented();
-                },
-              ),
-            ],
-          ),
-        ),
-        KyberSectionDropdown(
-          initialExpanded: true,
-          title: l10n.text('host.privacy.section'),
-          child: KyberTable(
-            itemStyle: const TextStyle(fontSize: 17),
-            items: [
-              KyberTableItem.custom(
-                title: l10n.text('host.password'),
-                builder: (hovered) {
-                  return KyberFormInputField(
-                    name: 'password',
-                    isSensitive: true,
-                    placeholder: l10n.text('host.passwordPlaceholder'),
-                    validator: FormBuilderValidators.compose(
-                      [
-                        FormBuilderValidators.maxLength(
-                          25,
-                          checkNullOrEmpty: false,
-                        ),
-                      ],
-                    ),
-                  );
-                },
+              if (lanOnly)
+                KyberTableItem.custom(
+                  title: l10n.text('host.serverHostedModSync'),
+                  builder: (hovered) {
+                    return FormBuilderField<bool>(
+                      name: 'serverHostedModSync',
+                      builder: (field) {
+                        final value = field.value ?? true;
+                        return KyberTableSwitch(
+                          hover: hovered,
+                          value: value,
+                          disabledText: l10n.text('common.disabled'),
+                          enabledText: l10n.text('common.enabled'),
+                          onChanged: field.didChange,
+                        );
+                      },
+                    );
+                  },
+                ),
+              KyberTableItem.button(
+                title: l10n.text('settings.dedicatedHost.gamePath'),
+                text: l10n.text('common.change'),
+                onClick: () => showKyberDialog(
+                  context: context,
+                  builder: (_) => const DedicatedHostSetupDialog(),
+                ),
               ),
             ],
           ),
         ),
       ],
     );
-  }
-}
-
-class _HostEnvironmentSettings extends StatefulWidget {
-  const _HostEnvironmentSettings();
-
-  @override
-  State<_HostEnvironmentSettings> createState() =>
-      _HostEnvironmentSettingsState();
-}
-
-class _HostEnvironmentSettingsState extends State<_HostEnvironmentSettings> {
-  Future<void> _requestMaximaLogin(BuildContext context) async {
-    try {
-      await context.read<MaximaCubit>().requestLogin();
-      if (!context.mounted) {
-        return;
-      }
-
-      NotificationService.success(
-        message: context.l10n.text('host.environmentNetwork.maximaLoginDone'),
-      );
-    } on Object catch (error) {
-      if (!context.mounted) {
-        return;
-      }
-
-      NotificationService.error(
-        title: context.l10n.text('host.environmentNetwork.maximaLoginFailed'),
-        message: error.toString(),
-      );
-    }
-  }
-
-  Future<void> _openDedicatedHostSetup(BuildContext context) async {
-    await showKyberDialog<bool>(
-      context: context,
-      builder: (_) => const DedicatedHostSetupDialog(),
-    );
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  Future<void> _openSakuraFrpSetup(BuildContext context) async {
-    await showKyberDialog<bool>(
-      context: context,
-      builder: (_) => const SakuraFrpSetupDialog(),
-    );
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final configService = sl.get<DedicatedHostUserConfigService>();
-
-    return KyberSectionDropdown(
-      initialExpanded: true,
-      title: l10n.text('host.environmentNetwork.section'),
-      child: KyberTable(
-        itemStyle: const TextStyle(fontSize: 17),
-        items: [
-          KyberTableItem.custom(
-            title: l10n.text('host.environmentNetwork.maximaAccount'),
-            builder: (_) => BlocBuilder<MaximaCubit, MaximaState>(
-              builder: (context, state) {
-                final busy =
-                    state.status == MaximaStatus.loading ||
-                    state.status == MaximaStatus.starting;
-                final status = _maximaStatusText(context, state);
-                return Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        status,
-                        textAlign: TextAlign.right,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: state.loggedIn ? Colors.green : Colors.orange,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    KyberButton(
-                      text: busy
-                          ? l10n.text(
-                              'host.environmentNetwork.maximaLoggingIn',
-                            )
-                          : state.loggedIn
-                          ? l10n.text('host.environmentNetwork.maximaRelogin')
-                          : l10n.text('host.environmentNetwork.maximaLogin'),
-                      onPressed: busy
-                          ? null
-                          : () => _requestMaximaLogin(context),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-          KyberTableItem.button(
-            title: l10n.text('host.environmentNetwork.dedicatedHost'),
-            text: l10n.text('common.settings'),
-            onClick: () => _openDedicatedHostSetup(context),
-          ),
-          KyberTableItem.custom(
-            title: l10n.text('host.environmentNetwork.dedicatedStatus'),
-            builder: (_) => FutureBuilder<List<String>>(
-              future: configService.missingLaunchRequirements(),
-              builder: (context, snapshot) {
-                final missing = snapshot.data ?? const <String>[];
-                final ready =
-                    snapshot.connectionState == ConnectionState.done &&
-                    missing.isEmpty;
-                return Text(
-                  ready
-                      ? l10n.text('host.environmentNetwork.ready')
-                      : l10n.text('host.environmentNetwork.needsSetup'),
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    color: ready ? Colors.green : Colors.orange,
-                    fontWeight: FontWeight.w700,
-                  ),
-                );
-              },
-            ),
-          ),
-          KyberTableItem.button(
-            title: l10n.text('host.environmentNetwork.sakuraFrp'),
-            text: l10n.text('common.settings'),
-            onClick: () => _openSakuraFrpSetup(context),
-          ),
-          KyberTableItem.custom(
-            title: l10n.text('host.environmentNetwork.sakuraFrpStatus'),
-            builder: (_) => Text(
-              _sakuraFrpStatus(context),
-              textAlign: TextAlign.right,
-              style: TextStyle(
-                color: Preferences.sakuraFrp.enabled
-                    ? Colors.green
-                    : Colors.orange,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  String _maximaStatusText(BuildContext context, MaximaState state) {
-    final l10n = context.l10n;
-    if (state.loggedIn) {
-      return l10n.text(
-        'host.environmentNetwork.maximaLoggedIn',
-        params: {
-          'name':
-              state.servicePlayer?.displayName ??
-              state.servicePlayer?.uniqueName ??
-              '',
-        },
-      );
-    }
-
-    if (state.status == MaximaStatus.loading ||
-        state.status == MaximaStatus.starting) {
-      return l10n.text('host.environmentNetwork.maximaLoggingIn');
-    }
-
-    if (state.status == MaximaStatus.error) {
-      return l10n.text('host.environmentNetwork.maximaError');
-    }
-
-    return l10n.text('host.environmentNetwork.maximaNotLoggedIn');
-  }
-
-  String _sakuraFrpStatus(BuildContext context) {
-    final l10n = context.l10n;
-    if (!Preferences.sakuraFrp.enabled) {
-      return l10n.text('host.environmentNetwork.disabled');
-    }
-
-    final endpointCount =
-        _endpointCount(
-          Preferences.sakuraFrp.manualEndpoints,
-        ) +
-        _endpointCount(Preferences.sakuraFrp.cachedEndpoints);
-    if (endpointCount == 0 && Preferences.sakuraFrp.apiToken.trim().isEmpty) {
-      return l10n.text('host.environmentNetwork.needsSetup');
-    }
-
-    return l10n.text(
-      'host.environmentNetwork.sakuraFrpReady',
-      params: {'count': endpointCount},
-    );
-  }
-
-  int _endpointCount(String value) {
-    return value
-        .split(RegExp(r'[\r\n]+'))
-        .where((line) => line.trim().isNotEmpty && !line.trim().startsWith('#'))
-        .length;
   }
 }
 
@@ -411,7 +174,8 @@ class BfiiHostControlPanel extends StatelessWidget {
       listenable: externalService,
       builder: (context, _) {
         final externalState = externalService.state;
-        if (externalState.status != ExternalDedicatedHostStatus.idle) {
+        if (externalState.isRunning ||
+            externalState.status == ExternalDedicatedHostStatus.stopping) {
           return _ExternalBfiiHostControlPanel(
             service: externalService,
             state: externalState,
@@ -472,7 +236,9 @@ class BfiiHostControlPanel extends StatelessWidget {
                                     .read<ModerationCubit>()
                                     .selectServer();
                               } on Object catch (e) {
-                                NotificationService.error(message: '$e');
+                                NotificationService.error(
+                                  message: FailureArea.control.describe(e),
+                                );
                               }
                             },
                           ),
@@ -492,7 +258,9 @@ class BfiiHostControlPanel extends StatelessWidget {
                                 ),
                               );
                             } on Object catch (e) {
-                              NotificationService.error(message: '$e');
+                              NotificationService.error(
+                                message: FailureArea.control.describe(e),
+                              );
                             }
                           },
                         ),
@@ -542,7 +310,7 @@ class _ExternalBfiiHostControlPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              l10n.text('host.dedicatedControl.title'),
+              state.serverName ?? '',
               style: FluentTheme.of(context).typography.bodyStrong,
             ),
             const SizedBox(height: 8),
@@ -555,7 +323,10 @@ class _ExternalBfiiHostControlPanel extends StatelessWidget {
             const SizedBox(height: 8),
             _ExternalDedicatedServerMetadata(state: state),
             const SizedBox(height: 10),
-            _ExternalHostLogs(logs: state.logs),
+            KyberSectionDropdown(
+              title: l10n.text('host.dedicatedControl.logs'),
+              child: _ExternalHostLogs(logs: state.logs),
+            ),
             const SizedBox(height: 10),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -568,7 +339,9 @@ class _ExternalBfiiHostControlPanel extends StatelessWidget {
                       try {
                         await context.read<ModerationCubit>().selectServer();
                       } on Object catch (e) {
-                        NotificationService.error(message: '$e');
+                        NotificationService.error(
+                          message: FailureArea.control.describe(e),
+                        );
                       }
                     },
                   ),
@@ -589,7 +362,9 @@ class _ExternalBfiiHostControlPanel extends StatelessWidget {
                               ),
                             );
                           } on Object catch (e) {
-                            NotificationService.error(message: '$e');
+                            NotificationService.error(
+                              message: FailureArea.stop.describe(e),
+                            );
                           }
                         }
                       : null,
@@ -626,39 +401,118 @@ class _ExternalBfiiHostControlPanel extends StatelessWidget {
       },
     );
 
-    return l10n.text(
-      'host.dedicatedControl.externalStatus',
-      params: {
-        'status': status,
-        'pid': state.pid ?? '-',
-        'logs': state.logs.length,
-      },
-    );
+    return status;
   }
 }
 
-class _ExternalDedicatedServerMetadata extends StatelessWidget {
+class _ExternalDedicatedServerMetadata extends StatefulWidget {
   const _ExternalDedicatedServerMetadata({required this.state});
 
   final ExternalDedicatedHostState state;
+  @override
+  State<_ExternalDedicatedServerMetadata> createState() => _RoomAddresses();
+}
+
+class _RoomAddresses extends State<_ExternalDedicatedServerMetadata> {
+  bool joining = false;
+
+  Future<void> _joinOwnRoom() async {
+    if (joining || !widget.state.isRunning) return;
+    final session = widget.state.startedAt;
+    setState(() => joining = true);
+    try {
+      final sharing = sl.get<ExternalDedicatedHostService>().sharing;
+      final endpoint = sharing.endpoint;
+      final discovery = LanServerDiscoveryService();
+      final room = endpoint == null
+          ? await discovery.discoverEndpoint(
+              host: '127.0.0.1',
+              expectedGamePort: widget.state.port!,
+              timeout: const Duration(milliseconds: 900),
+            )
+          : await discovery.discoverExternalEndpoint(
+              host: endpoint.host,
+              metadataPort: endpoint.metadataPort,
+              gamePort: endpoint.gamePort,
+              source: endpoint.httpMetadata ? 'invite_http' : 'invite',
+              publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
+            );
+      if (endpoint?.modSyncPort != null) {
+        await DirectModSyncService().fetchManifest(room);
+      }
+      await sl.isReady<ModService>();
+      if (!mounted ||
+          !widget.state.isRunning ||
+          sharing.endpoint != endpoint ||
+          session != widget.state.startedAt)
+        return;
+      await KyberServerHelper.joinServer(
+        room,
+        selectedCollection: widget.state.hostCollection,
+        password: room.requiresPassword
+            ? Preferences.hostServer.password
+            : null,
+      );
+    } on Object catch (error) {
+      if (mounted)
+        NotificationService.error(message: FailureArea.join.describe(error));
+    } finally {
+      if (mounted) setState(() => joining = false);
+    }
+  }
+
+  late final addressesFuture = const DedicatedServerNetworkService()
+      .getJoinAddresses(port: widget.state.port!);
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final port = state.port ?? 25200;
+    final state = widget.state;
+    final sharing = sl.get<ExternalDedicatedHostService>().sharing;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          l10n.text(
-            'host.dedicatedControl.server',
-            params: {
-              'name': state.serverName ?? '-',
-              'port': port,
-            },
-          ),
-          style: FluentTheme.of(context).typography.caption,
+        ListenableBuilder(
+          listenable: Listenable.merge([
+            sl.get<MaximaInstanceService>(),
+            sharing,
+          ]),
+          builder: (context, _) {
+            final playing =
+                sl.get<MaximaInstanceService>().clientInstance != null;
+            return KyberButton(
+              text: l10n.text(
+                playing
+                    ? 'room.playerActive'
+                    : joining
+                    ? 'room.joining'
+                    : sharing.endpoint != null
+                    ? 'room.joinPublic'
+                    : 'room.joinSelf',
+              ),
+              onPressed: !state.isRunning || joining || playing || sharing.busy
+                  ? null
+                  : _joinOwnRoom,
+            );
+          },
+        ),
+        const SizedBox(height: 8),
+        ListenableBuilder(
+          listenable: sharing,
+          builder: (context, _) {
+            return KyberButton(
+              text: l10n.text(
+                sharing.endpoint != null ? 'invite.online' : 'invite.open',
+              ),
+              onPressed: state.isRunning
+                  ? () => showKyberDialog<bool>(
+                      context: context,
+                      builder: (_) => const SakuraFrpSetupDialog(),
+                    )
+                  : null,
+            );
+          },
         ),
         const SizedBox(height: 8),
         Text(
@@ -667,9 +521,7 @@ class _ExternalDedicatedServerMetadata extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         FutureBuilder<List<DedicatedServerJoinAddress>>(
-          future: const DedicatedServerNetworkService().getJoinAddresses(
-            port: port,
-          ),
+          future: addressesFuture,
           builder: (context, snapshot) {
             final addresses = snapshot.data ?? const [];
             if (snapshot.connectionState != ConnectionState.done) {
@@ -689,8 +541,17 @@ class _ExternalDedicatedServerMetadata extends StatelessWidget {
 
             return Column(
               children: [
-                for (final address in addresses.take(4))
-                  _JoinAddressRow(address: address),
+                _JoinAddressRow(address: addresses.first),
+                if (addresses.length > 1)
+                  KyberSectionDropdown(
+                    title: l10n.text('room.otherAddresses'),
+                    child: Column(
+                      children: [
+                        for (final address in addresses.skip(1))
+                          _JoinAddressRow(address: address),
+                      ],
+                    ),
+                  ),
               ],
             );
           },
@@ -707,37 +568,9 @@ class _ExternalHostLogs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final visibleLogs = logs.length > 8 ? logs.sublist(logs.length - 8) : logs;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          l10n.text('host.dedicatedControl.logs'),
-          style: FluentTheme.of(context).typography.bodyStrong,
-        ),
-        const SizedBox(height: 6),
-        Container(
-          width: double.infinity,
-          constraints: const BoxConstraints(maxHeight: 120),
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: .32),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: .12),
-            ),
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: SelectableText(
-            visibleLogs.isEmpty ? '-' : visibleLogs.join('\n'),
-            style: FluentTheme.of(context).typography.caption?.copyWith(
-              color: Colors.white.withValues(alpha: .72),
-              height: 1.25,
-            ),
-          ),
-        ),
-      ],
+    return SelectableText(
+      logs.join('\n'),
+      style: FluentTheme.of(context).typography.caption,
     );
   }
 }

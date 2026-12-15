@@ -15,6 +15,6 @@ RTErrorT RT_ReadSizedString(FILE* fp, char** outStr);
 RTErrorT RT_ReadTerminatedString(FILE* fp, char** outStr);
 
 // Read a 20-byte SHA1 hash without allocating new memory
-void RT_ReadSha1(FILE* fp, char* outBuf);
+RTErrorT RT_ReadSha1(FILE* fp, char* outBuf);
 
 EXTERN_C_BLOCK_END

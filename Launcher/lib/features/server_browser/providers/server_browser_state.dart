@@ -1,5 +1,7 @@
 part of 'server_browser_cubit.dart';
 
+const _notProvided = Object();
+
 class ServerBrowserState {
   const ServerBrowserState({
     this.selectedServer,
@@ -10,12 +12,16 @@ class ServerBrowserState {
   final Server? joiningServer;
 
   ServerBrowserState copyWith({
-    Object? selectedServer,
-    Server? joiningServer,
+    Object? selectedServer = _notProvided,
+    Object? joiningServer = _notProvided,
   }) {
     return ServerBrowserState(
-      selectedServer: selectedServer ?? this.selectedServer,
-      joiningServer: joiningServer ?? this.joiningServer,
+      selectedServer: identical(selectedServer, _notProvided)
+          ? this.selectedServer
+          : selectedServer,
+      joiningServer: identical(joiningServer, _notProvided)
+          ? this.joiningServer
+          : joiningServer as Server?,
     );
   }
 }

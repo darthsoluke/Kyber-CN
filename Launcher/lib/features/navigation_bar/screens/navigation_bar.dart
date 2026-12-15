@@ -23,6 +23,7 @@ import 'package:kyber_launcher/features/navigation_bar/widgets/drag_drop_overlay
 import 'package:kyber_launcher/features/navigation_bar/widgets/keyboard_shortcuts_wrapper.dart';
 import 'package:kyber_launcher/features/navigation_bar/widgets/navigation_content.dart';
 import 'package:kyber_launcher/features/server_browser/providers/ingame_view_cubit.dart';
+import 'package:kyber_launcher/features/server_host/services/external_dedicated_host_service.dart';
 import 'package:kyber_launcher/features/setup/screens/walk_through_setup.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
@@ -49,6 +50,7 @@ class NavigationBar extends StatefulWidget {
 class _NavigationBarState extends State<NavigationBar>
     with ProtocolListener, WindowListener {
   bool isDragging = false;
+  bool _confirmingClose = false;
   LauncherMode? _initializedMode;
 
   @override
@@ -59,8 +61,10 @@ class _NavigationBarState extends State<NavigationBar>
   }
 
   void _setupListeners() {
-    sl.get<KyberGRPCServer>().start();
+    unawaited(sl.get<KyberGRPCServer>().start());
+    unawaited(sl.get<ExternalDedicatedHostService>().recover());
     windowManager.addListener(this);
+    unawaited(windowManager.setPreventClose(true));
     protocolHandler.addListener(this);
   }
 
@@ -74,6 +78,7 @@ class _NavigationBarState extends State<NavigationBar>
   @override
   void dispose() {
     windowManager.removeListener(this);
+    unawaited(windowManager.setPreventClose(false));
     protocolHandler.removeListener(this);
     super.dispose();
   }
@@ -83,16 +88,24 @@ class _NavigationBarState extends State<NavigationBar>
     final isPreventClose = await windowManager.isPreventClose();
     if (!mounted) return;
 
-    if (isPreventClose) {
-      if (!sl.get<MaximaInstanceService>().hasInstances) {
+    if (isPreventClose && !_confirmingClose) {
+      final dedicatedState = sl.get<ExternalDedicatedHostService>().state;
+      final hasDedicatedState =
+          dedicatedState.status != ExternalDedicatedHostStatus.idle;
+      if (!sl.get<MaximaInstanceService>().hasInstances && !hasDedicatedState) {
         await windowManager.destroy();
         return;
       }
 
-      await showKyberDialog(
-        context: context,
-        builder: (_) => const ConfirmCloseDialog(),
-      );
+      _confirmingClose = true;
+      try {
+        await showKyberDialog<void>(
+          context: context,
+          builder: (_) => const ConfirmCloseDialog(),
+        );
+      } finally {
+        _confirmingClose = false;
+      }
     }
   }
 

@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -14,7 +15,6 @@ import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/main.dart';
 import 'package:kyber_launcher/shared/ui/buttons/button.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
-import 'package:logging/logging.dart';
 import 'package:path/path.dart';
 
 class DeleteModsDialog extends StatefulWidget {
@@ -27,6 +27,7 @@ class DeleteModsDialog extends StatefulWidget {
 }
 
 class _DeleteModsDialogState extends State<DeleteModsDialog> {
+  bool deleting = false;
   Map<String, List<ModCollectionMetaData>> affectedCollections = {};
   List<String> undeletableMods = [];
 
@@ -37,7 +38,9 @@ class _DeleteModsDialogState extends State<DeleteModsDialog> {
       (e) => e.isCollection,
     );
     for (final mod in widget.mods) {
-      if (frostyCollections.any((e) => e.mods!.contains(mod.filename))) {
+      if (frostyCollections.any(
+        (e) => e.getMods()?.contains(mod.filename) == true,
+      )) {
         undeletableMods.add(mod.filename);
         continue;
       }
@@ -66,72 +69,57 @@ class _DeleteModsDialogState extends State<DeleteModsDialog> {
         KyberButton(
           text: context.l10n.text('common.delete'),
           icon: const Icon(mt.Icons.delete_outline),
-          onPressed: () {
-            for (final mod in widget.mods) {
-              if (undeletableMods.contains(mod.filename)) {
-                continue;
-              }
-
-              for (final collection
-                  in (affectedCollections[mod.filename] ?? [])) {
-                collection as ModCollectionMetaData;
-                collection.mods.removeWhere(
-                  (element) => element.filename == mod.filename,
-                );
-                collectionBox.put(collection.localId, collection);
-              }
-
-              final basePath = ModService.getBasePath();
-              try {
-                if (mod.isCollection) {
-                  for (final path in mod.getMods()!) {
+          onPressed: deleting
+              ? null
+              : () async {
+                  final l10n = context.l10n;
+                  setState(() => deleting = true);
+                  final base = await Directory(
+                    ModService.getBasePath(),
+                  ).resolveSymbolicLinks();
+                  var removed = 0;
+                  for (final mod in widget.mods) {
                     try {
-                      File(join(basePath, path)).deleteSync();
-                    } catch (e, s) {
-                      NotificationService.showNotification(
-                        message: 'Failed to delete mod: $path',
-                        severity: InfoBarSeverity.error,
+                      if (undeletableMods.contains(mod.filename)) {
+                        NotificationService.error(
+                          message: l10n.text('mods.inUse'),
+                        );
+                        continue;
+                      }
+                      // A collection is a manifest, not ownership of the files it references.
+                      final file = File(join(base, mod.filename));
+                      if (!isWithin(base, await file.resolveSymbolicLinks())) {
+                        throw FileSystemException('Outside mod library');
+                      }
+                      await file.delete();
+                      for (final collection
+                          in affectedCollections[mod.filename] ??
+                              <ModCollectionMetaData>[]) {
+                        collection.mods.removeWhere(
+                          (item) => item.filename == mod.filename,
+                        );
+                        await collectionBox.put(collection.localId, collection);
+                      }
+                      removed++;
+                    } on Object catch (error) {
+                      NotificationService.error(
+                        message:
+                            '${mod.filename}: ${FailureArea.uninstall.describe(error)}',
                       );
-                      Logger.root.severe('Failed to delete mod: $path', e, s);
                     }
                   }
-
-                  File(join(basePath, mod.filename)).deleteSync();
-
-                  final dir = Directory(join(basePath, dirname(mod.filename)));
-                  if (dir.listSync().isEmpty &&
-                      dir.path != ModService.getBasePath()) {
-                    dir.deleteSync();
+                  if (removed > 0) {
+                    NotificationService.success(
+                      message: "${l10n.text('mods.removed')}: $removed",
+                    );
                   }
-                } else {
-                  File(join(basePath, mod.filename)).deleteSync();
-                }
-              } catch (e, s) {
-                NotificationService.showNotification(
-                  message: 'Failed to delete mod: ${mod.filename}',
-                  severity: InfoBarSeverity.error,
-                );
-                Logger.root.severe(
-                  'Failed to delete mod: ${mod.filename}',
-                  e,
-                  s,
-                );
-              }
-            }
-
-            NotificationService.showNotification(
-              message: 'Deletion complete!',
-              severity: InfoBarSeverity.success,
-            );
-            sl.get<ModService>().refresh();
-            if (mounted) {
-              Navigator.of(context).pop(true);
-            }
-          },
+                  await sl.get<ModService>().refresh();
+                  if (context.mounted) Navigator.of(context).pop(removed > 0);
+                },
         ),
         KyberButton(
           text: context.l10n.text('common.cancel'),
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: deleting ? null : () => Navigator.of(context).pop(),
         ),
       ],
       content: Column(

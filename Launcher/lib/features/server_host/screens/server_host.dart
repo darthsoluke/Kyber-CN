@@ -46,6 +46,8 @@ class _ServerHostState extends State<ServerHost> {
   bool showClose = false;
   bool createServer = false;
   bool _selectingLocalDedicated = false;
+  bool _localDedicatedSessionSeen = false;
+  Timer? _localControlRetryTimer;
 
   @override
   void initState() {
@@ -63,13 +65,14 @@ class _ServerHostState extends State<ServerHost> {
 
   @override
   void dispose() {
+    _localControlRetryTimer?.cancel();
     _dedicatedHostService.removeListener(_syncLocalDedicatedControl);
     _maximaInstanceService.removeListener(_syncLocalDedicatedControl);
     super.dispose();
   }
 
   void _syncLocalDedicatedControl() {
-    if (!mounted || widget.lanOnly) {
+    if (!mounted) {
       return;
     }
 
@@ -78,6 +81,10 @@ class _ServerHostState extends State<ServerHost> {
         externalState.status == ExternalDedicatedHostStatus.running;
     final moderationCubit = context.read<ModerationCubit>();
     final moderationState = moderationCubit.state;
+
+    if (externalState.status != ExternalDedicatedHostStatus.idle) {
+      _localDedicatedSessionSeen = true;
+    }
 
     if (hasExternalControl) {
       if (createServer || _currentPage != 0) {
@@ -93,24 +100,40 @@ class _ServerHostState extends State<ServerHost> {
         unawaited(
           moderationCubit.selectServer().whenComplete(() {
             _selectingLocalDedicated = false;
+            if (!mounted ||
+                _dedicatedHostService.state.status !=
+                    ExternalDedicatedHostStatus.running ||
+                context.read<ModerationCubit>().state.localControl) {
+              return;
+            }
+            _localControlRetryTimer?.cancel();
+            _localControlRetryTimer = Timer(
+              const Duration(seconds: 2),
+              _syncLocalDedicatedControl,
+            );
           }),
         );
       }
       return;
     }
 
-    final dedicatedStopped =
-        externalState.status == ExternalDedicatedHostStatus.idle ||
-        externalState.status == ExternalDedicatedHostStatus.failed;
-    if (dedicatedStopped &&
-        moderationState.selected &&
-        moderationState.localControl) {
-      moderationCubit.unloadServer();
+    final shouldReturnToSetup =
+        externalState.status == ExternalDedicatedHostStatus.failed ||
+        (externalState.status == ExternalDedicatedHostStatus.idle &&
+            _localDedicatedSessionSeen);
+    if (shouldReturnToSetup) {
+      _localControlRetryTimer?.cancel();
+      if (moderationState.selected && moderationState.localControl) {
+        moderationCubit.unloadServer();
+      }
       if (!createServer || _currentPage != 0) {
         setState(() {
           createServer = true;
           _currentPage = 0;
         });
+      }
+      if (externalState.status == ExternalDedicatedHostStatus.idle) {
+        _localDedicatedSessionSeen = false;
       }
     }
   }
@@ -147,13 +170,24 @@ class _ServerHostState extends State<ServerHost> {
         ),
         BlocListener<ModerationCubit, ModerationServerState>(
           listenWhen: (previous, current) =>
-              !previous.selected && current.selected,
+              previous.selected != current.selected ||
+              previous.localControl != current.localControl,
           listener: (context, state) {
-            if (createServer) {
+            if (state.selected && createServer) {
               setState(() {
                 createServer = false;
                 _currentPage = 0;
               });
+            }
+
+            if (!state.localControl &&
+                _dedicatedHostService.state.status ==
+                    ExternalDedicatedHostStatus.running) {
+              _localControlRetryTimer?.cancel();
+              _localControlRetryTimer = Timer(
+                const Duration(seconds: 2),
+                _syncLocalDedicatedControl,
+              );
             }
           },
         ),
@@ -245,13 +279,6 @@ class _ServerHostState extends State<ServerHost> {
                               setState(
                                 () => _currentPage = selectedIndex,
                               );
-                              if (selectedIndex == 2) {
-                                unawaited(
-                                  context
-                                      .read<ModerationServersCubit>()
-                                      .loadServers(),
-                                );
-                              }
                             },
                             selectedIndex: _currentPage,
                           ),
@@ -325,33 +352,34 @@ class _ServerHostState extends State<ServerHost> {
           const SizedBox(width: 20),
           Expanded(
             flex: 3,
-            child: BlocBuilder<ModerationCubit, ModerationServerState>(
-              builder: (context, state) {
-                if (createServer) {
-                  return ServerSettingsBox(
-                    lanOnly: widget.lanOnly,
-                    key: ServerHostTutorial.serverSettingsKey,
-                  );
-                }
+            child: AnimatedBuilder(
+              animation: _dedicatedHostService,
+              builder: (context, _) =>
+                  BlocBuilder<ModerationCubit, ModerationServerState>(
+                    builder: (context, state) {
+                      final externalStatus = _dedicatedHostService.state.status;
+                      final hasExternalHost =
+                          externalStatus != ExternalDedicatedHostStatus.idle;
+                      if (createServer || state.selected || hasExternalHost) {
+                        return ServerSettingsBox(
+                          lanOnly: widget.lanOnly,
+                          key: ServerHostTutorial.serverSettingsKey,
+                        );
+                      }
 
-                if (state.selected) {
-                  return ServerSettingsBox(
-                    key: ServerHostTutorial.serverSettingsKey,
-                  );
-                }
+                      if (state.server != null) {
+                        return ServerInfoBox(
+                          server: state.server!,
+                          onClose: () =>
+                              context.read<ModerationCubit>().unloadServer(),
+                          onServerSelected: () =>
+                              context.read<ModerationCubit>().selectServer(),
+                        );
+                      }
 
-                if (state.server != null) {
-                  return ServerInfoBox(
-                    server: state.server!,
-                    onClose: () =>
-                        context.read<ModerationCubit>().unloadServer(),
-                    onServerSelected: () =>
-                        context.read<ModerationCubit>().selectServer(),
-                  );
-                }
-
-                return const HostingDefaultCard();
-              },
+                      return const HostingDefaultCard();
+                    },
+                  ),
             ),
           ),
         ],

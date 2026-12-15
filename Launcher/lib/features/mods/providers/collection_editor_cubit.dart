@@ -1,11 +1,8 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:kyber_collection/kyber_collection.dart';
-import 'package:kyber_launcher/features/mods/services/mod_service.dart';
-import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/main.dart';
 import 'package:uuid/uuid.dart';
 
@@ -101,21 +98,19 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
     bool save = false,
   }) async {
     final collection = state.selectedCollection;
-    if ((collection == null || !state.editing) && !force) {
-      return;
-    }
-
+    if (collection == null || (!state.editing && !force)) return;
+    if (containsMod(mod)) return;
+    collection.mods.add(mod.toCollectionMod());
     if (save) {
       await saveCollection();
+    } else {
+      emit(
+        CollectionEditorState(
+          selectedCollection: collection,
+          editing: state.editing,
+        ),
+      );
     }
-
-    collection?.mods.add(mod.toCollectionMod());
-    emit(
-      CollectionEditorState(
-        selectedCollection: collection,
-        editing: !force ? true : state.editing,
-      ),
-    );
   }
 
   void moveMod(int oldIndex, int newIndex) {
@@ -124,7 +119,8 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
       return;
     }
 
-    if (newIndex >= oldIndex) {
+    if (newIndex == oldIndex) return;
+    if (newIndex > oldIndex) {
       newIndex -= 1;
     }
 
@@ -139,16 +135,7 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
       return;
     }
 
-    final mod = collection.mods.removeAt(index);
-    if (sl
-        .get<ModService>()
-        .hiddenMods
-        .where((e) => mod.filename == e.filename)
-        .isNotEmpty) {
-      await File('${ModService.getBasePath()}\\${mod.filename!}').delete();
-      await saveCollection();
-    }
-
+    collection.mods.removeAt(index);
     emit(CollectionEditorState(selectedCollection: collection, editing: true));
   }
 
@@ -166,7 +153,8 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
   }
 
   void cancelEdit() {
-    emit(CollectionEditorState(selectedCollection: state.selectedCollection));
+    final id = state.selectedCollection?.localId;
+    selectCollection(id == null ? null : collectionBox.get(id));
   }
 
   bool hasUnsavedChanges() {
@@ -174,10 +162,16 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
       return false;
     }
 
-    final collection = state.selectedCollection!;
+    final collection = state.selectedCollection;
+    if (collection == null) return false;
     final savedCollection = collectionBox.get(collection.localId);
     return collection.title != savedCollection?.title ||
         collection.description != savedCollection?.description ||
+        collection.isCosmetic != savedCollection?.isCosmetic ||
+        !const ListEquality<int>().equals(
+          collection.icon,
+          savedCollection?.icon,
+        ) ||
         !const ListEquality<CollectionMod>().equals(
           collection.mods,
           savedCollection?.mods,
@@ -191,10 +185,10 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
     }
 
     await collectionBox.put(
-      state.selectedCollection!.localId,
-      state.selectedCollection!,
+      collection.localId,
+      collection.copyWith(mods: List.of(collection.mods)),
     );
-    emit(CollectionEditorState(selectedCollection: collection));
+    if (!isClosed) emit(CollectionEditorState(selectedCollection: collection));
   }
 }
 

@@ -1,5 +1,34 @@
 # Building KYBER
 
+## KyberCN Win64 installer (RC6)
+
+Use a recursive checkout of the RC6 tag. Apply the two release patches once
+to the pinned Maxima checkouts, not to the main repository:
+
+```powershell
+git -C ThirdParty/Maxima apply ../../Launcher/installer/launcher-maxima.patch
+git -C CLI/ThirdParty/Maxima apply ../../../Launcher/installer/cli-maxima.patch
+```
+
+Use Inno Setup 6.7.1. Place 7-Zip's 7za.exe (23.01) and Microsoft's
+vc_redist.x64.exe (14.44) in Launcher/installer before building, as in
+the Windows build workflow. Use the Windows toolchain described below.
+From the repository root:
+
+```powershell
+. ./scripts/use-local-toolchain.ps1
+./scripts/package-shipping-windows.cmd
+if ($LASTEXITCODE) { throw 'Windows build failed' }
+$payload = (Resolve-Path Launcher/build/shipping/windows).Path
+$language = Join-Path $env:TEMP 'KyberCN-ChineseSimplified.isl'
+Invoke-WebRequest 'https://raw.githubusercontent.com/jrsoftware/issrc/dc47b555e51186bc4652ca88bbba6dfc04435b43/Files/Languages/ChineseSimplified.isl' -OutFile $language
+if ((Get-FileHash $language).Hash -ne 'E0B0B350E2245F3C5E65586DFE43D574F6E7F06F2261149ABA284954B3FC9A8D') { throw 'Unexpected language file' }
+ISCC.exe "/DPayload=$payload" "/DChineseMessages=$language" Launcher/installer/KyberCN.iss
+```
+
+The installer is written to `artifacts/`. Never use a live installation
+as the payload: the runtime can contain personal settings and game logs.
+
 ## Prerequisites
 
 - Clone the repository with `--recurse-submodules` or run `git submodule --init --recursive`

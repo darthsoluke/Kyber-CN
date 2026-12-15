@@ -1,8 +1,8 @@
+import 'dart:async';
+
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/features/server_host/models/host_start_progress_event.dart';
-import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:kyber_launcher/shared/ui/buttons/button.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
 
@@ -12,6 +12,7 @@ class HostStartProgressDialog extends StatefulWidget {
     required this.onStart,
     this.onConfigure,
     this.onCleanup,
+    this.onCancel,
     super.key,
   });
 
@@ -19,6 +20,7 @@ class HostStartProgressDialog extends StatefulWidget {
   final Future<void> Function(HostStartProgressSink progress) onStart;
   final Future<bool> Function()? onConfigure;
   final Future<void> Function(HostStartProgressSink progress)? onCleanup;
+  final Future<void> Function()? onCancel;
 
   @override
   State<HostStartProgressDialog> createState() =>
@@ -27,9 +29,12 @@ class HostStartProgressDialog extends StatefulWidget {
 
 class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
   final List<HostStartProgressEvent> _events = [];
+  final ScrollController _scrollController = ScrollController();
+  bool _details = false;
   bool _running = true;
   bool _configuring = false;
   bool _cleaning = false;
+  bool _cancelling = false;
 
   @override
   void initState() {
@@ -37,10 +42,17 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _run());
   }
 
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
   Future<void> _run({bool retry = false}) async {
     setState(() {
       _running = true;
       if (retry) {
+        _details = false;
         _events.clear();
       }
     });
@@ -55,7 +67,7 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
 
     try {
       await widget.onStart(_add);
-      if (!_hasTerminalEvent) {
+      if (!_cancelling && !_hasTerminalEvent) {
         _add(
           HostStartProgressEvent(
             messageKey: 'host.progress.completed',
@@ -64,13 +76,15 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
         );
       }
     } on Object catch (e) {
-      _add(
-        HostStartProgressEvent(
-          messageKey: 'host.progress.failedWithMessage',
-          params: {'message': e},
-          status: HostStartProgressStatus.error,
-        ),
-      );
+      if (!_cancelling && !_hasTerminalEvent) {
+        _add(
+          HostStartProgressEvent(
+            messageKey: 'host.progress.failedWithMessage',
+            params: {'message': e},
+            status: HostStartProgressStatus.error,
+          ),
+        );
+      }
     } finally {
       if (mounted) {
         setState(() => _running = false);
@@ -85,11 +99,33 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
   );
 
   void _add(HostStartProgressEvent event) {
-    if (!mounted) {
+    if (!mounted || _cancelling) {
       return;
     }
 
-    setState(() => _events.add(event));
+    final shouldFollow =
+        !_scrollController.hasClients ||
+        _scrollController.position.maxScrollExtent -
+                _scrollController.position.pixels <
+            48;
+    setState(() {
+      _events.add(event);
+      if (_events.length > 180) _events.removeAt(0);
+    });
+    if (shouldFollow) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) {
+          return;
+        }
+        unawaited(
+          _scrollController.animateTo(
+            _scrollController.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOut,
+          ),
+        );
+      });
+    }
   }
 
   Future<void> _changeConfiguration() async {
@@ -150,53 +186,105 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
     }
   }
 
+  Future<void> _cancel() async {
+    final onCancel = widget.onCancel;
+    if (onCancel == null || !_running || _cancelling) {
+      return;
+    }
+
+    setState(() => _cancelling = true);
+    try {
+      await onCancel();
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _cancelling = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final failed = _events.any(
       (event) => event.status == HostStartProgressStatus.error,
     );
-    final completed = _events.any(
-      (event) => event.status == HostStartProgressStatus.success,
-    );
+    final completed =
+        !failed &&
+        _events.any(
+          (event) => event.status == HostStartProgressStatus.success,
+        );
 
+    final problems = _events
+        .where((e) => e.status == HostStartProgressStatus.error)
+        .map((e) => e.resolve(context))
+        .join('\n')
+        .toLowerCase();
+    final hint = hostFailureHint(problems);
     return KyberContentDialog(
-      title: Text(l10n.text(widget.titleKey)),
-      constraints: const BoxConstraints(maxWidth: 640, maxHeight: 520),
+      decorativeTitle: false,
+      title: Text(
+        l10n.text(
+          failed
+              ? 'room.failed'
+              : completed
+              ? 'room.ready'
+              : widget.titleKey,
+        ),
+      ),
+      constraints: BoxConstraints(
+        maxWidth: 600,
+        maxHeight: _details ? 510 : 305,
+      ),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _ProgressSummary(
-            running: _running,
-            failed: failed,
-            completed: completed,
+          if (failed)
+            Text(l10n.text(hint))
+          else if (completed)
+            Text(l10n.text('room.next'))
+          else ...[
+            Text(
+              l10n.text(_cancelling ? 'host.progress.cancelling' : 'room.wait'),
+            ),
+            const SizedBox(height: 14),
+            const ProgressBar(),
+          ],
+          const SizedBox(height: 12),
+          HyperlinkButton(
+            onPressed: () => setState(() => _details = !_details),
+            child: Text(l10n.text(_details ? 'room.hide' : 'room.details')),
           ),
-          const SizedBox(height: 14),
-          Expanded(
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: .34),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: .14),
+          if (_details)
+            Expanded(
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: .34),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: .14),
+                  ),
+                  borderRadius: BorderRadius.circular(6),
                 ),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: ListView.builder(
-                itemCount: _events.length,
-                itemBuilder: (context, index) {
-                  return _ProgressEventRow(event: _events[index]);
-                },
+                child: ListView.builder(
+                  controller: _scrollController,
+                  itemCount: _events.length,
+                  itemBuilder: (context, index) {
+                    return _ProgressEventRow(event: _events[index]);
+                  },
+                ),
               ),
             ),
-          ),
         ],
       ),
       actions: _buildActions(
         context,
         completed: completed,
         failed: failed,
+        hint: hint,
       ),
     );
   }
@@ -205,16 +293,38 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
     BuildContext context, {
     required bool completed,
     required bool failed,
+    required String hint,
   }) {
     final l10n = context.l10n;
+    if (_running && widget.onCancel != null) {
+      return [
+        KyberButton(
+          text: _cancelling
+              ? l10n.text('host.progress.cancelling')
+              : l10n.text('common.cancel'),
+          onPressed: _cancelling ? null : _cancel,
+        ),
+      ];
+    }
+
     if (failed && !_running) {
       return [
-        if (widget.onConfigure != null)
+        if (widget.onConfigure != null &&
+            const {
+              'failure.gamePath',
+              'failure.permission',
+              'room.account',
+            }.contains(hint))
           KyberButton(
             text: l10n.text('host.progress.changeDedicatedConfig'),
             onPressed: _configuring || _cleaning ? null : _changeConfiguration,
           ),
-        if (widget.onCleanup != null)
+        if (widget.onCleanup != null &&
+            const {
+              'room.closeGame',
+              'failure.startTimeout',
+              'room.exit',
+            }.contains(hint))
           KyberButton(
             text: l10n.text('host.progress.cleanupOrphans'),
             onPressed: _configuring || _cleaning ? null : _cleanupOrphans,
@@ -250,63 +360,6 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
     }
 
     return 'common.close';
-  }
-}
-
-class _ProgressSummary extends StatelessWidget {
-  const _ProgressSummary({
-    required this.running,
-    required this.failed,
-    required this.completed,
-  });
-
-  final bool running;
-  final bool failed;
-  final bool completed;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final color = failed
-        ? Colors.red
-        : completed
-        ? Colors.green
-        : kActiveColor;
-    final messageKey = failed
-        ? 'host.progress.failed'
-        : completed
-        ? 'host.progress.completed'
-        : 'host.progress.running';
-
-    return Row(
-      children: [
-        if (running)
-          const SizedBox(
-            width: 18,
-            height: 18,
-            child: ProgressRing(strokeWidth: 2),
-          )
-        else
-          Container(
-            width: 12,
-            height: 12,
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-            ),
-          ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            l10n.text(messageKey),
-            style: FluentTheme.of(context).typography.bodyLarge?.copyWith(
-              color: color,
-              fontFamily: FontFamily.battlefrontUI,
-            ),
-          ),
-        ),
-      ],
-    );
   }
 }
 

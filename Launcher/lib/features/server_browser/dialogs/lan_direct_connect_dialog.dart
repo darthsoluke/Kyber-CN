@@ -1,5 +1,5 @@
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:kyber_launcher/core/config/colors.dart';
+import 'package:kyber_launcher/features/server_browser/services/sakura_frp_discovery_service.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/shared/ui/ui.dart';
@@ -45,7 +45,11 @@ class _LanDirectConnectDialogState extends State<LanDirectConnectDialog> {
 
   (String, int?)? _parseAddress(String value) {
     final trimmed = value.trim();
-    if (trimmed.isEmpty || trimmed.contains(RegExp(r'\s'))) {
+    final invite = SakuraFrpDiscoveryService.parseInvite(trimmed);
+    if (invite != null) return (trimmed, invite.gamePort);
+    if (trimmed.contains('->') ||
+        trimmed.isEmpty ||
+        trimmed.contains(RegExp(r'\s'))) {
       return null;
     }
 
@@ -60,7 +64,7 @@ class _LanDirectConnectDialogState extends State<LanDirectConnectDialog> {
       }
     }
 
-    if (host.isEmpty) {
+    if (!RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(host)) {
       return null;
     }
     return (host, port);
@@ -78,11 +82,6 @@ class _LanDirectConnectDialogState extends State<LanDirectConnectDialog> {
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            l10n.text('lan.directConnect.description'),
-            style: const TextStyle(color: kWhiteColor, height: 1.25),
-          ),
-          const SizedBox(height: 14),
           KyberInput(
             placeholder: l10n.text('lan.directConnect.addressPlaceholder'),
             onChanged: (value) => setState(() => address = value),

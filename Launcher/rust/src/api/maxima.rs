@@ -1,4 +1,13 @@
-use std::{env, io::Sink, path::PathBuf, time::Instant};
+use std::{
+    env,
+    io::Sink,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+    time::Instant,
+};
 
 use flutter_rust_bridge::for_generated::anyhow::bail;
 use lazy_static::lazy_static;
@@ -61,26 +70,23 @@ pub struct ServicePlayer {
 lazy_static! {
     static ref MANUAL_LOGIN_PATTERN: Regex = Regex::new(r"^(.*):(.*)$").unwrap();
 }
-static mut _maxima: Option<LockedMaxima> = None;
-static mut _rpc_connected: bool = false;
+static MAXIMA: OnceLock<LockedMaxima> = OnceLock::new();
+static RPC_CONNECTED: AtomicBool = AtomicBool::new(false);
 const MAXIMA_SERVICE_SETUP_TIMEOUT_SECONDS: u64 = 30;
 
-async fn create_maxima_instance(is_dummy: bool) {
-    unsafe {
-        _maxima = Maxima::new_with_options(
-            MaximaOptionsBuilder::default()
-                .load_auth_storage(!is_dummy)
-                .dummy_local_user(is_dummy)
-                .build()
-                .unwrap(),
-        )
-        .await
-        .ok();
-    }
+async fn create_maxima_instance(is_dummy: bool) -> anyhow::Result<()> {
+    let options = MaximaOptionsBuilder::default()
+        .load_auth_storage(!is_dummy)
+        .dummy_local_user(is_dummy)
+        .build()?;
+    let instance = Maxima::new_with_options(options).await?;
+    MAXIMA
+        .set(instance)
+        .map_err(|_| anyhow::anyhow!("Maxima is already initialized"))
 }
 
 fn maxima() -> &'static LockedMaxima {
-    unsafe { _maxima.as_ref().unwrap() }
+    MAXIMA.get().expect("Maxima must be initialized before use")
 }
 
 #[cfg(windows)]
@@ -167,13 +173,14 @@ pub async fn set_rtm_presence(status: String) -> anyhow::Result<()> {
 }
 
 pub async fn start_rtm_connection() -> anyhow::Result<()> {
-    unsafe {
-        if _rpc_connected {
-            return Ok(());
-        }
+    if RPC_CONNECTED.load(Ordering::Acquire) {
+        return Ok(());
     }
 
     let mut maxima_l = maxima().lock().await;
+    if RPC_CONNECTED.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let friends = maxima_l.friends(0).await?;
     let rtm = maxima_l.rtm();
     rtm.login().await?;
@@ -185,9 +192,7 @@ pub async fn start_rtm_connection() -> anyhow::Result<()> {
     rtm.subscribe(&players).await?;
     drop(maxima_l);
 
-    unsafe {
-        _rpc_connected = true;
-    }
+    RPC_CONNECTED.store(true, Ordering::Release);
 
     Ok(())
 }
@@ -207,9 +212,13 @@ pub async fn start_rtm_connection() -> anyhow::Result<()> {
 
 pub async fn get_rtm_presences(presence_sink: StreamSink<RtmPresence>) -> anyhow::Result<()> {
     tokio::spawn(async move {
-        loop {
+        'heartbeat: loop {
             let mut maxima = maxima().lock().await;
-            maxima.rtm().heartbeat().await;
+            if let Err(err) = maxima.rtm().heartbeat().await {
+                warn!("Maxima RTM heartbeat failed: {err}");
+                RPC_CONNECTED.store(false, Ordering::Release);
+                break;
+            }
             {
                 let store = maxima.rtm().presence_store().lock().await;
                 for entry in store.iter() {
@@ -221,7 +230,7 @@ pub async fn get_rtm_presences(presence_sink: StreamSink<RtmPresence>) -> anyhow
                     });
 
                     if is_closed.is_err() {
-                        break;
+                        break 'heartbeat;
                     }
                 }
             }
@@ -395,6 +404,10 @@ pub async fn start_game(
     };
 
     // TODO: re-enable cloud-saves (@headassbtw please fix)
+    let game_path_override = crate::compatibility::executable(
+        &maxima_arc, &game_slug, &launch_mode, game_path_override,
+    ).await?;
+
     launch::start_game(
         maxima_arc.clone(),
         launch_mode,
@@ -556,7 +569,7 @@ async fn wait_for_dedicated_host_pid(maxima_arc: LockedMaxima) -> anyhow::Result
 }
 
 fn is_maxima_running() -> bool {
-    unsafe { _maxima.is_some() }
+    MAXIMA.get().is_some()
 }
 
 pub async fn check_game_ownership() -> anyhow::Result<bool> {
@@ -779,7 +792,7 @@ pub async fn start_maxima(
     }
 
     native_setup().await?;
-    create_maxima_instance(dummy_auth_storage.unwrap_or(false)).await;
+    create_maxima_instance(dummy_auth_storage.unwrap_or(false)).await?;
 
     let lsx_port = {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

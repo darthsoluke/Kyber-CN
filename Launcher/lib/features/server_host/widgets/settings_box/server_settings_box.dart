@@ -50,19 +50,22 @@ class _ServerSettingsBoxState extends State<ServerSettingsBox> {
       child: FormBuilder(
         key: hostingForm,
         initialValue: {
-          'serverName': Preferences.hostServer.name,
+          'serverName': Preferences.hostServer.name.trim().isEmpty
+              ? 'KyberCN'
+              : Preferences.hostServer.name,
           'description': Preferences.hostServer.description,
           'password': Preferences.hostServer.password,
           'serverPort': Preferences.hostServer.port.toString(),
           'maxPlayers': Preferences.hostServer.maxPlayers,
-          'maxSpectators': Preferences.hostServer.maxSpectators,
+          'serverHostedModSync': Preferences.hostServer.serverHostedModSync,
           'onlineMode': !widget.lanOnly && Preferences.hostServer.onlineMode,
         },
         onChanged: () async {
           final state = context.read<ModerationCubit>().state;
           if (!state.selected && state.id == null) {
             Preferences.hostServer.name =
-                hostingForm.currentState?.fields['serverName']?.value as String;
+                (hostingForm.currentState?.fields['serverName']?.value ?? '')
+                    as String;
             Preferences.hostServer.description =
                 (hostingForm.currentState?.fields['description']?.value ?? '')
                     as String;
@@ -73,15 +76,18 @@ class _ServerSettingsBoxState extends State<ServerSettingsBox> {
               (hostingForm.currentState?.fields['serverPort']?.value ?? '')
                   .toString(),
             );
-            if (parsedPort != null && parsedPort > 0 && parsedPort <= 65535) {
+            if (parsedPort != null &&
+                parsedPort > 0 &&
+                parsedPort <= 65535 &&
+                parsedPort != 25249) {
               Preferences.hostServer.port = parsedPort;
             }
             Preferences.hostServer.maxPlayers =
                 (hostingForm.currentState?.fields['maxPlayers']?.value ?? 40)
                     as int;
-            Preferences.hostServer.maxSpectators =
-                (hostingForm.currentState?.fields['maxSpectators']?.value ?? 0)
-                    as int;
+            final sync =
+                hostingForm.currentState?.fields['serverHostedModSync']?.value;
+            if (sync is bool) Preferences.hostServer.serverHostedModSync = sync;
             Preferences.hostServer.onlineMode =
                 !widget.lanOnly &&
                 ((hostingForm.currentState?.fields['onlineMode']?.value ?? true)
@@ -92,7 +98,7 @@ class _ServerSettingsBoxState extends State<ServerSettingsBox> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(
-              height: widget.lanOnly ? 220 : 180,
+              height: 180,
               child: Panel(
                 background: const HostingBackgroundImage(),
                 child: SettingsBoxHeader(

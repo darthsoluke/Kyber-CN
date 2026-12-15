@@ -1,10 +1,8 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
-import 'dart:io';
 
 import 'package:fixnum/fixnum.dart';
-import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:grpc/grpc.dart' hide Server;
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
@@ -36,15 +34,17 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   int? _externalControlPort;
   Timer? _keepAliveTimer;
   Timer? _localPollTimer;
+  int _localPollFailures = 0;
 
   ReplaySubject<(int, int)>? botChangeStream;
 
   WebSocketChannel? _channel;
 
   @override
-  Future<void> close() {
+  Future<void> close() async {
     unloadServer();
-    return super.close();
+    await botChangeStream?.close();
+    await super.close();
   }
 
   Future<void> loadModerators() async {
@@ -263,7 +263,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
       unawaited(
         _sendLocalCommand(command).catchError((Object error, StackTrace stack) {
           _logger.severe('Local command failed', error, stack);
-          _appendCommand('ERR: local command failed: $error');
+          _appendCommand(FailureArea.control.describe(error));
         }),
       );
       return;
@@ -286,6 +286,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
     unawaited(_channel?.sink.close());
     _keepAliveTimer?.cancel();
     _localPollTimer?.cancel();
+    _localPollFailures = 0;
     _pendingBlacklistKicks.clear();
     _shutdownExternalControlClient();
 
@@ -375,10 +376,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
           unloadServer();
         },
         onError: (dynamic e, StackTrace s) {
-          NotificationService.showNotification(
-            title: 'Server error',
-            message: 'An error occurred while communicating with the server',
-          );
+          NotificationService.error(message: FailureArea.control.describe(e));
           _logger.severe('Stream error', e, s);
           unloadServer();
         },
@@ -407,43 +405,9 @@ class ModerationCubit extends Cubit<ModerationServerState> {
           emit(state.copyWith(players: data.server.playerList));
         }
       }
-    } on WebSocketException catch (e, s) {
-      var error = 'Failed to connect to websocket';
-      switch (e.httpStatusCode ?? 0) {
-        case 401:
-          error = 'Failed to connect to websocket: Unauthorized';
-        case 404:
-          error = 'The specified server was not found';
-      }
-
-      _logger.severe('Failed to connect to websocket', e, s);
-      NotificationService.error(message: error);
-      unloadServer();
-    } on GrpcError catch (e, s) {
-      _logger.severe('Error loading server:', e, s);
-      NotificationService.showNotification(
-        title: 'Server error',
-        message:
-            e.message ??
-            'An error occurred while communicating with the server',
-        severity: InfoBarSeverity.error,
-      );
-      unloadServer();
-    } on SocketException catch (e, s) {
-      _logger.severe('Socket error:', e, s);
-      NotificationService.showNotification(
-        title: 'Server error',
-        message: 'An error occurred while communicating with the server',
-        severity: InfoBarSeverity.error,
-      );
-      unloadServer();
     } on Object catch (e, s) {
-      _logger.severe('Error loading server:', e, s);
-      NotificationService.showNotification(
-        title: 'Server error',
-        message: 'An error occurred while communicating with the server',
-        severity: InfoBarSeverity.error,
-      );
+      _logger.severe('Error loading server', e, s);
+      NotificationService.error(message: FailureArea.control.describe(e));
       unloadServer();
     }
   }
@@ -469,14 +433,9 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   }
 
   ClientGRPCService? _resolveLocalControlClient() {
-    final instance = sl.get<MaximaInstanceService>().serverControlInstance;
-    if (instance != null) {
-      return instance.clientService;
-    }
-
     final externalState = sl.get<ExternalDedicatedHostService>().state;
-    if (externalState.status != ExternalDedicatedHostStatus.running) {
-      return null;
+    if (!externalState.isRunning) {
+      return sl.get<MaximaInstanceService>().serverControlInstance?.clientService;
     }
 
     final port = externalState.interfacePort ?? 19103;
@@ -539,11 +498,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
       await _enforceLocalBlacklist(data.server.playerList);
     } on Object catch (e, s) {
       _logger.severe('Error loading local dedicated server:', e, s);
-      NotificationService.showNotification(
-        title: 'Server error',
-        message: 'Unable to attach local dedicated server control channel',
-        severity: InfoBarSeverity.error,
-      );
+      NotificationService.error(message: FailureArea.control.describe(e));
       unloadServer();
     }
   }
@@ -579,15 +534,28 @@ class ModerationCubit extends Cubit<ModerationServerState> {
 
   void _startLocalPolling() {
     _localPollTimer?.cancel();
+    _localPollFailures = 0;
     _localPollTimer = Timer.periodic(
       const Duration(seconds: 2),
       (_) => unawaited(
         _refreshLocalState().catchError((Object error, StackTrace stack) {
+          _localPollFailures++;
           _logger.warning(
-            'Local dedicated server refresh failed',
+            'Local dedicated server refresh failed '
+            '($_localPollFailures/3)',
             error,
             stack,
           );
+          if (_localPollFailures >= 3 && state.localControl) {
+            _appendCommand(
+              'ERR: dedicated control channel disconnected after repeated '
+              'health check failures',
+            );
+            NotificationService.error(
+              message: FailureArea.control.describe(error),
+            );
+            unloadServer();
+          }
         }),
       ),
     );
@@ -600,15 +568,15 @@ class ModerationCubit extends Cubit<ModerationServerState> {
 
     final client = _resolveLocalControlClient();
     if (client == null) {
-      _appendCommand('ERR: local dedicated server control instance is missing');
-      return;
+      throw StateError('Local dedicated server control instance is missing.');
     }
 
     final data = await client.commonClient.getInfo(Empty());
     if (!data.hasServer()) {
-      _appendCommand('ERR: local dedicated server state is unavailable');
-      return;
+      throw StateError('Local dedicated server state is unavailable.');
     }
+
+    _localPollFailures = 0;
 
     final blacklist = _loadLocalBlacklist();
     emit(

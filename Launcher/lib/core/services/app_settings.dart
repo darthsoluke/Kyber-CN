@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:kyber_launcher/main.dart';
 
 //final box = box;
@@ -191,10 +192,29 @@ class SakuraFrp {
 
   set apiBaseUrl(String value) => box.put('sakuraFrpApiBaseUrl', value);
 
-  String get apiToken =>
-      box.get('sakuraFrpApiToken', defaultValue: '') as String;
+  static const _key = 'sakuraFrpApiToken';
+  static const _storage = FlutterSecureStorage();
 
-  set apiToken(String value) => box.put('sakuraFrpApiToken', value);
+  Future<String> readToken() async {
+    final stored = await _storage.read(key: _key);
+    final previous = box.get(_key) as String?;
+    if (previous != null) {
+      if (stored == null && previous.isNotEmpty) {
+        await _storage.write(key: _key, value: previous);
+      }
+      await box.delete(_key);
+    }
+    return stored ?? previous ?? '';
+  }
+
+  Future<void> saveToken(String value) async {
+    if (value.isEmpty) {
+      await _storage.delete(key: _key);
+    } else {
+      await _storage.write(key: _key, value: value);
+    }
+    await box.delete(_key);
+  }
 
   String get nodeHostOverrides =>
       box.get('sakuraFrpNodeHostOverrides', defaultValue: '') as String;
@@ -235,7 +255,7 @@ class Customization {
   Color get activeColor =>
       Color(box.get('activeColor', defaultValue: 0xFFfab20a) as int);
 
-  set activeColor(Color value) => box.put('activeColor', value.value);
+  set activeColor(Color value) => box.put('activeColor', value.toARGB32());
 
   String? get backgroundImage => box.get('backgroundImage') as String?;
 
@@ -281,6 +301,12 @@ class HostServer {
   int get port => box.get('hostPort', defaultValue: 25200) as int? ?? 25200;
 
   set port(int value) => box.put('hostPort', value);
+
+  bool get serverHostedModSync =>
+      box.get('hostServerHostedModSync', defaultValue: true) as bool? ?? true;
+
+  set serverHostedModSync(bool value) =>
+      box.put('hostServerHostedModSync', value);
 
   String get dedicatedGamePath =>
       box.get('hostDedicatedGamePath', defaultValue: '') as String;

@@ -11,7 +11,7 @@ class UnzipHelper {
     Directory to, {
     void Function(int extractedFilesCount, int totalFiles)? onProgress,
   }) async {
-    if (file.path.endsWith('.rar')) {
+    if (file.path.toLowerCase().endsWith('.rar')) {
       final rarFilePath = file.path;
       final outputDirectory = to.path;
       final receiver = ReceivePort()
@@ -23,15 +23,18 @@ class UnzipHelper {
           }
         });
       final sendPort = receiver.sendPort;
-      await Isolate.run(() async {
-        extractRar(rarFilePath, outputDirectory, sendPort: sendPort);
-      });
-      receiver.close();
+      try {
+        await Isolate.run(
+          () => extractRar(rarFilePath, outputDirectory, sendPort: sendPort),
+        );
+      } finally {
+        receiver.close();
+      }
     } else {
       final currentDir = dirname(Platform.resolvedExecutable);
       final za = join(currentDir, '7za.exe');
       final result = await Process.run(za, [
-        'e',
+        'x',
         file.path,
         '-y',
         '-o${to.path}',

@@ -56,25 +56,11 @@ pub struct ServicePlayer {
 lazy_static! {
     static ref MANUAL_LOGIN_PATTERN: Regex = Regex::new(r"^(.*):(.*)$").unwrap();
 }
-static mut _maxima: Option<LockedMaxima> = None;
+static MAXIMA: std::sync::OnceLock<LockedMaxima> = std::sync::OnceLock::new();
 const MAXIMA_SERVICE_SETUP_TIMEOUT_SECONDS: u64 = 30;
 
-async fn create_maxima_instance(is_dummy: bool) {
-    unsafe {
-        _maxima = Maxima::new_with_options(
-            MaximaOptionsBuilder::default()
-                .load_auth_storage(!is_dummy)
-                .dummy_local_user(is_dummy)
-                .build()
-                .unwrap(),
-        )
-        .await
-        .ok();
-    }
-}
-
 fn maxima() -> &'static LockedMaxima {
-    unsafe { _maxima.as_ref().unwrap() }
+    MAXIMA.get().expect("Maxima must be initialized before use")
 }
 
 pub async fn lsx_get_event_stream(pid: u32, game_sink: StreamSink<String>) {
@@ -149,6 +135,10 @@ pub async fn start_game(
         LaunchMode::Online(offer_id)
     };
 
+    let game_path_override = crate::compatibility::executable(
+        &maxima_arc, &game_slug, &launch_option, game_path_override,
+    ).await?;
+
     launch::start_game(
         maxima_arc.clone(),
         launch_option,
@@ -160,11 +150,22 @@ pub async fn start_game(
     )
     .await?;
 
+    #[cfg(target_os = "linux")]
     if dedicated_server_mode() {
         return wait_for_dedicated_host_pid(maxima_arc.clone()).await;
     }
 
+    #[cfg(windows)]
+    if dedicated_server_mode() {
+        let pid = wait_for_dedicated_host_pid(maxima_arc.clone()).await?;
+        info!("BFII launch pending LSX, PID: {}", pid);
+    }
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(90);
     loop {
+        if Instant::now() >= deadline {
+            bail!("Timed out waiting for EA activation (LSX ChallengeResponse)");
+        }
         let mut maxima = maxima_arc.lock().await;
 
         for event in maxima.consume_pending_events() {
@@ -331,7 +332,7 @@ pub async fn provision_game_license(
 }
 
 fn is_maxima_running() -> bool {
-    unsafe { _maxima.is_some() }
+    MAXIMA.get().is_some()
 }
 
 async fn login(login_override: Option<String>) -> anyhow::Result<TokenResponse> {
@@ -694,22 +695,25 @@ pub async fn start_maxima(
 
     native_setup().await?;
 
-    create_maxima_instance(dummy_auth_storage.unwrap_or(false)).await;
+    let dummy = dummy_auth_storage.unwrap_or(false);
+    let options = MaximaOptionsBuilder::default()
+        .load_auth_storage(!dummy)
+        .dummy_local_user(dummy)
+        .build()?;
+    let maxima_arc = Maxima::new_with_options(options).await?;
 
     let lsx_port = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        listener.local_addr()?.port()
     };
 
-    maxima().lock().await.set_lsx_port(lsx_port);
-
-    let maxima_arc = maxima().clone();
+    maxima_arc.lock().await.set_lsx_port(lsx_port);
     {
         let maxima = maxima_arc.lock().await;
         maxima.start_lsx(maxima_arc.clone()).await?;
     }
 
-    Ok(())
+    MAXIMA.set(maxima_arc).map_err(|_| anyhow::anyhow!("Maxima already started"))
 }
 
 #[frb(init)]

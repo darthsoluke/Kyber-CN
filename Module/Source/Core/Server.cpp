@@ -12,6 +12,8 @@
 #include <Utilities/PlatformUtils.h>
 #include <Utilities/StringUtils.h>
 #include <Entity/KyberSettings.h>
+#include <Bridge/MinecraftNativeCombat.h>
+#include <Bridge/MinecraftNativeVisual.h>
 
 #include <ws2tcpip.h>
 #include <iomanip>
@@ -19,6 +21,7 @@
 #include <sstream>
 #include <cstdio>
 #include <thread>
+#include <RPC/Interface/Common.h>
 #include <cstring>
 
 #define OFFSET_SERVER_CONSTRUCTOR HOOK_OFFSET(0x140BC6370)
@@ -124,6 +127,7 @@ void ServerLoadLevelMessagePostHk(LevelSetup* levelSetup, bool fadeOut, bool for
         }
 
         g_program->m_server->m_levelLoaded = false;
+        CommonInterfaceService::ClearDedicatedState();
     }
 
     KYBER_LOG(Info, "[Server] Loading level " << levelSetup->Name << " [InitialStartPoint: " << initialStartPoint << ", InitialDSubLevel: "
@@ -285,7 +289,13 @@ void Server::Start(const ServerCreationInfo& info, bool changeState)
     if (!m_onlineMode && m_lanDiscovery)
     {
         KYBER_LOG(Info, "LAN_STAGE[server.discovery.start_decision] action=start reason=offline_lan");
-        m_lanDiscovery->Start();
+        if (!m_lanDiscovery->Start())
+        {
+            KYBER_LOG(Error, "LAN_STAGE[server.start.failed] reason=discovery_bind_failed port="
+                                 << LanDiscoveryProtocol::DiscoveryPort);
+            m_creationInfo.reset();
+            return;
+        }
     }
     else if (m_onlineMode && m_lanDiscovery)
     {
@@ -308,18 +318,15 @@ void Server::Start(const ServerCreationInfo& info, bool changeState)
     if (m_onlineMode)
     {
         KYBER_LOG(Info, "LAN_STAGE[server.registration.dispatch] onlineMode=" << m_onlineMode << " force=1");
+        m_serverId.clear();
         g_program->m_server->Register(true);
     }
 
     if (m_onlineMode && m_serverId.empty())
     {
-        KYBER_LOG(Info, "LAN_STAGE[server.registration.result] id_empty=1 forcingOffline=1");
-        m_onlineMode = false;
-        if (m_lanDiscovery)
-        {
-            KYBER_LOG(Info, "LAN_STAGE[server.discovery.start_decision] action=start reason=registration_failed_forced_offline");
-            m_lanDiscovery->Start();
-        }
+        KYBER_LOG(Error, "LAN_STAGE[server.registration.result] id_empty=1 action=abort_online_start");
+        KYBER_LOG(Error, "[Server] Online registration failed; refusing to start an unauthenticated direct server");
+        return;
     }
     else if (!m_serverId.empty())
     {
@@ -668,6 +675,10 @@ void ServerUpdatePassPreFrameHk(void* inst, const UpdateParameters& params)
         g_program->m_entityManager->UpdateEntities(Realm_Server, params);
     }
 
+    if (g_program->m_isDedicatedServer)
+    {
+        CommonInterfaceService::PublishDedicatedState();
+    }
     g_program->m_server->Heartbeat(params);
     g_threadExecutor->Process(GameThread_Server);
     g_program->m_server->m_eventManager->ProcessEventQueue();
@@ -683,7 +694,9 @@ void ServerUpdatePassPreFrameHk(void* inst, const UpdateParameters& params)
     }
 
     GenericUpdateManager::Get().Call(UpdateType_Server_PreFrame, params);
-    return trampoline(inst, params);
+    trampoline(inst, params);
+    TickMinecraftNativeVisualServer();
+    TickMinecraftNativeCombatServer();
 }
 
 // Only for in-proc servers.
@@ -1029,6 +1042,7 @@ void Server::Stop()
     m_heartbeatTimer = 0.f;
     m_playerManager = nullptr;
     m_serverInstance = nullptr;
+    CommonInterfaceService::ClearDedicatedState();
 
     m_serverId.clear();
     g_program->GetAPI()->GetServerManagement()->Disconnect();

@@ -17,7 +17,7 @@ enum LanServerAuthMode {
       }
     }
 
-    return LanServerAuthMode.offline;
+    return LanServerAuthMode.unavailable;
   }
 }
 
@@ -28,6 +28,7 @@ class LanServerProtocol {
   static const String discoveryProtocol = 'kyber_lan_v1';
   static const int discoveryPort = 25249;
   static const int defaultGamePort = 25200;
+  static const int defaultModSyncPort = 26212;
 }
 
 class LanServerIdentity {
@@ -96,6 +97,11 @@ class LanServerMetadata {
   static const String joinableKey = 'direct_joinable';
   static const String addressKey = 'direct_address';
   static const String dedicatedKey = 'direct_dedicated';
+  static const String modSyncEnabledKey = 'direct_mod_sync_enabled';
+  static const String modSyncManifestUrlKey = 'direct_mod_sync_manifest_url';
+  static const String modSyncManifestSha256Key =
+      'direct_mod_sync_manifest_sha256';
+  static const String modSyncBaseUrlKey = 'direct_mod_sync_base_url';
 
   static const String legacySourceKey = 'lan_source';
   static const String legacyAuthModeKey = 'lan_auth_mode';

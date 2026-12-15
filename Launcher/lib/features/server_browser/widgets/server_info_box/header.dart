@@ -5,6 +5,7 @@ import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/features/mods/helper/mod_helper.dart';
 import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:kyber_launcher/features/server_browser/helpers/server_browser_helper.dart';
+import 'package:kyber_launcher/features/server_browser/models/lan_server_metadata.dart';
 import 'package:kyber_launcher/features/server_browser/models/server_filter.dart';
 import 'package:kyber_launcher/features/server_browser/providers/server_browser_cubit.dart';
 import 'package:kyber_launcher/injection_container.dart';
@@ -52,6 +53,8 @@ class ServerButtonRow extends StatelessWidget {
             final installed = server.mods.every(
               (m) => ModHelper.isInstalled(m.name, m.version),
             );
+            final serverHostedMods =
+                server.meta[LanServerMetadata.modSyncEnabledKey] == '1';
             var disabled = false;
             if (onServerSelected == null && !installed) {
               disabled = !ServerBrowserHelper.canJoinServer(
@@ -71,6 +74,10 @@ class ServerButtonRow extends StatelessWidget {
                       : null),
               text: onServerSelected != null
                   ? l10n.text('host.moderate')
+                  : serverHostedMods && installed
+                  ? l10n.text('serverBrowser.verifyModsAndJoin')
+                  : serverHostedMods
+                  ? l10n.text('serverBrowser.downloadModsFromServer')
                   : installed
                   ? l10n.text('serverBrowser.playNow')
                   : l10n.text('serverBrowser.downloadMods'),

@@ -1,3 +1,5 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
+import 'package:kyber/diagnostics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
 
@@ -31,9 +33,11 @@ class HostStartProgressEvent {
   String resolve(BuildContext context) {
     final rawMessage = message;
     if (rawMessage != null) {
-      return rawMessage;
+      return safeDiagnostic(rawMessage);
     }
 
-    return context.l10n.text(messageKey!, params: params);
+    return safeDiagnostic(context.l10n.text(messageKey!, params: params));
   }
 }
+
+String hostFailureHint(String message) => FailureArea.host.key(message);

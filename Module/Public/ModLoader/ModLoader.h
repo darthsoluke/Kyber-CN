@@ -75,7 +75,7 @@ public:
     char pad_0000[128]; // 0x0000
     void* map2;         // 0x0080
     void* map;          // 0x0088
-};                      // Size: 0x0090
+}; // Size: 0x0090
 
 TL_DECLARE_FUNC(0x1454D8360, void, CasFileMap_addEntry, void* map, SuperBundleEntry*& entry, __int64 a3, uint64_t* file);
 
@@ -85,7 +85,7 @@ public:
     char pad_0000[448];   // 0x0000
     CasFileMap* casFiles; // 0x01C0
     char pad_01C8[704];   // 0x01C8
-};                        // Size: 0x0488
+}; // Size: 0x0488
 
 struct ModData
 {
@@ -99,9 +99,20 @@ class ModLoader : RenderListener
 {
 public:
     ModLoader(FileSuperBundleManager* superBundleManager, ModData modData);
+    ~ModLoader();
 
-    void LoadMod(const eastl::string& fileName, const eastl::string& relativeFileName);
+    RTErrorT LoadMod(const eastl::string& fileName, const eastl::string& relativeFileName);
     void Render() override;
+
+    RTErrorT GetLoadError() const
+    {
+        return m_loadError;
+    }
+
+    const std::string& GetFailedModPath() const
+    {
+        return m_failedModPath;
+    }
 
     void LoadFile(uint64_t file, const char* fileName);
 
@@ -150,6 +161,9 @@ public:
 
 private:
     void FinalizeModLoads();
+
+    RTErrorT m_loadError = RT_SUCCESS;
+    std::string m_failedModPath;
 };
 
 extern ModLoader* g_modLoader;

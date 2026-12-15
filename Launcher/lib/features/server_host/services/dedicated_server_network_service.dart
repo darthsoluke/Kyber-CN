@@ -5,11 +5,13 @@ class DedicatedServerJoinAddress {
     required this.host,
     required this.port,
     required this.interfaceName,
+    this.physical = false,
   });
 
   final String host;
   final int port;
   final String interfaceName;
+  final bool physical;
 
   String get endpoint => '$host:$port';
 }
@@ -23,6 +25,22 @@ class DedicatedServerNetworkService {
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
     );
+    final physical = <int>{};
+    if (Platform.isWindows) {
+      final result = await Process.run('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-NetAdapter -Physical | Select-Object -ExpandProperty ifIndex',
+      ]);
+      physical.addAll(
+        result.stdout
+            .toString()
+            .split(RegExp(r'\s+'))
+            .map(int.tryParse)
+            .whereType<int>(),
+      );
+    }
     final addresses = <DedicatedServerJoinAddress>[];
 
     for (final interface in interfaces) {
@@ -33,6 +51,7 @@ class DedicatedServerNetworkService {
               host: address.address,
               port: port,
               interfaceName: interface.name,
+              physical: physical.contains(interface.index),
             ),
           );
         }
@@ -56,10 +75,13 @@ class DedicatedServerNetworkService {
   bool _isUsableIpv4(String value) {
     return value != '0.0.0.0' &&
         !value.startsWith('127.') &&
-        !value.startsWith('169.254.');
+        !value.startsWith('169.254.') &&
+        !value.startsWith('198.18.') &&
+        !value.startsWith('198.19.');
   }
 
   int _addressPriority(DedicatedServerJoinAddress address) {
+    if (address.physical) return -1;
     final interfaceName = address.interfaceName.toLowerCase();
     if (interfaceName.contains('vethernet') ||
         interfaceName.contains('hyper-v') ||

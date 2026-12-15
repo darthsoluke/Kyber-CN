@@ -1,7 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
-import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:tinycolor2/tinycolor2.dart';
 
 class KyberIconButton extends StatefulWidget {
@@ -12,12 +12,14 @@ class KyberIconButton extends StatefulWidget {
     this.path,
     this.size,
     this.initialColor,
+    this.semanticLabel,
   });
 
   final IconData? iconData;
   final String? path;
   final double? size;
   final Color? initialColor;
+  final String? semanticLabel;
   final void Function()? onPressed;
 
   @override
@@ -64,10 +66,14 @@ class _KyberIconButtonState extends State<KyberIconButton>
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: widget.onPressed,
+    return _AccessibleTapTarget(
+      onPressed: widget.onPressed,
+      semanticLabel: widget.semanticLabel,
+      onFocusHighlightChanged: onHover,
       child: MouseRegion(
-        cursor: SystemMouseCursors.click,
+        cursor: widget.onPressed == null
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.click,
         onEnter: (_) => onHover(true),
         onExit: (_) => onHover(false),
         child: AnimatedContainer(
@@ -138,6 +144,7 @@ class CustomIconButton extends StatefulWidget {
     this.padding,
     this.color,
     this.hoverColor,
+    this.semanticLabel,
   });
 
   final IconData? iconData;
@@ -147,6 +154,7 @@ class CustomIconButton extends StatefulWidget {
   final Color? hoverColor;
   final EdgeInsets? padding;
   final String? text;
+  final String? semanticLabel;
   final void Function()? onPressed;
 
   @override
@@ -193,10 +201,14 @@ class _CustomIconButtonState extends State<CustomIconButton>
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: widget.onPressed,
+    return _AccessibleTapTarget(
+      onPressed: widget.onPressed,
+      semanticLabel: widget.semanticLabel ?? widget.text,
+      onFocusHighlightChanged: onHover,
       child: MouseRegion(
-        cursor: SystemMouseCursors.click,
+        cursor: widget.onPressed == null
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.click,
         onEnter: (_) => onHover(true),
         onExit: (_) => onHover(false),
         child: Container(
@@ -272,6 +284,7 @@ class CustomSvgButton extends StatefulWidget {
     this.color,
     this.hoverColor,
     this.padding,
+    this.semanticLabel,
   });
 
   final String path;
@@ -279,6 +292,7 @@ class CustomSvgButton extends StatefulWidget {
   final Color? hoverColor;
   final double? size;
   final EdgeInsets? padding;
+  final String? semanticLabel;
   final void Function()? onPressed;
 
   @override
@@ -290,12 +304,16 @@ class _CustomSvgButtonState extends State<CustomSvgButton> {
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => hover = true),
-      onExit: (_) => setState(() => hover = false),
-      child: GestureDetector(
-        onTap: widget.onPressed,
+    return _AccessibleTapTarget(
+      onPressed: widget.onPressed,
+      semanticLabel: widget.semanticLabel,
+      onFocusHighlightChanged: (value) => setState(() => hover = value),
+      child: MouseRegion(
+        cursor: widget.onPressed == null
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.click,
+        onEnter: (_) => setState(() => hover = true),
+        onExit: (_) => setState(() => hover = false),
         child: AbsorbPointer(
           child: Container(
             padding: widget.padding ?? EdgeInsets.zero,
@@ -307,6 +325,50 @@ class _CustomSvgButtonState extends State<CustomSvgButton> {
               height: widget.size ?? 24,
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AccessibleTapTarget extends StatelessWidget {
+  const _AccessibleTapTarget({
+    required this.child,
+    required this.onPressed,
+    required this.onFocusHighlightChanged,
+    this.semanticLabel,
+  });
+
+  final Widget child;
+  final VoidCallback? onPressed;
+  final ValueChanged<bool> onFocusHighlightChanged;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      enabled: onPressed != null,
+      label: semanticLabel,
+      child: FocusableActionDetector(
+        enabled: onPressed != null,
+        onShowFocusHighlight: onFocusHighlightChanged,
+        shortcuts: const <ShortcutActivator, Intent>{
+          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+        },
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              onPressed?.call();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onPressed,
+          child: child,
         ),
       ),
     );
