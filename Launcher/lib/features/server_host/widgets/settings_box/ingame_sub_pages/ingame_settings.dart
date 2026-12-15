@@ -102,10 +102,7 @@ class IngameSettings extends StatelessWidget {
                   hover: hovered,
                   onChanged: (value) {
                     field.didChange(value);
-                    context.read<ModerationCubit>().botChangeStream!.add((
-                      1,
-                      value,
-                    ));
+                    context.read<ModerationCubit>().setBotCount(1, value);
                   },
                 );
               },
@@ -126,10 +123,7 @@ class IngameSettings extends StatelessWidget {
                   hover: hovered,
                   onChanged: (value) {
                     field.didChange(value);
-                    context.read<ModerationCubit>().botChangeStream!.add((
-                      2,
-                      value,
-                    ));
+                    context.read<ModerationCubit>().setBotCount(2, value);
                   },
                 );
               },

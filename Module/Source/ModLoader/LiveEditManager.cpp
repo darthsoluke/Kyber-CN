@@ -415,6 +415,8 @@ LiveEditManager::LiveEditManager()
     }
     Hook::ApplyQueuedActions();
 
-    g_program->m_consoleRegistrationCallbacks.push_back([&]() { RegisterConsoleCommand(&ReloadBusCommand, "ReloadBus"); });
+#ifdef _DEBUG
+    g_program->m_consoleRegistrationCallbacks.push_back([]() { RegisterConsoleCommand(&ReloadBusCommand, "ReloadBus"); });
+#endif
 }
 }; // namespace Kyber

@@ -2,6 +2,8 @@
 
 #include <Core/Server.h>
 #include <Core/LocalModeration.h>
+#include "RoomControlInternal.h"
+#include <atomic>
 
 #include <Core/Program.h>
 #include <Hook/HookManager.h>
@@ -48,6 +50,18 @@
 
 namespace Kyber
 {
+static RoomControl roomControl;
+
+RoomResult SubmitRoomCommand(std::string_view text)
+{
+    return roomControl.Submit(text);
+}
+
+void SetRoomReady(bool ready)
+{
+    roomControl.SetReady(ready);
+}
+
 constexpr uint32_t kDefaultServerPort = 25200;
 constexpr uint32_t kDefaultMaxSpectatorCount = 4;
 
@@ -127,6 +141,7 @@ void ServerLoadLevelMessagePostHk(LevelSetup* levelSetup, bool fadeOut, bool for
             return;
         }
 
+        SetRoomReady(false);
         g_program->m_server->m_levelLoaded = false;
         CommonInterfaceService::ClearDedicatedState();
     }
@@ -367,9 +382,11 @@ void Server::KickPlayer(ServerPlayer* player, const char* reason)
         return;
     }
 
-    const std::string playerName = player->m_name;
+    auto* context = GetServerGameContext();
+    if (!context || !context->serverPeer || !m_levelLoaded) return;
+    const std::string playerName = player->m_name ? player->m_name : "";
     const uint64_t playerId = player->m_onlineId.m_nativeData;
-    ServerConnection* serverConnection = GetServerGameContext()->serverPeer->GetConnectionForPlayer(player);
+    ServerConnection* serverConnection = context->serverPeer->GetConnectionForPlayer(player);
     if (serverConnection == nullptr)
     {
         KYBER_LOG(Error, "Failed to kick " << playerName << " (" << playerId << "): no server connection");
@@ -410,6 +427,17 @@ void Server::OnLevelLoaded()
         requestGuard->mode = "";
     }
 
+    if (!m_levelLoaded || !IsRunning()) return;
+    SetRoomReady(true);
+    if (m_creationInfo && !m_creationInfo->loadCommands.empty())
+    {
+        std::vector<std::string> commands;
+        commands.swap(m_creationInfo->loadCommands);
+        for (const auto& command : commands)
+        {
+            g_program->m_console->EnqueueCommand(command.c_str());
+        }
+    }
     KyberSettings* kyberSettings = Settings<KyberSettings>("Kyber");
     if (kyberSettings && kyberSettings->EnableShuffleTeams)
     {
@@ -461,11 +489,13 @@ bool ServerSendChatMessageHk(ChatChannel channel, const char* message, const Ser
             {
                 if (kick)
                 {
-                    server->KickPlayer(target, "Kicked by room moderator");
+                    roomControl.commands.Submit({ "kyber.kickplayerbyid",
+                        std::to_string(target->m_onlineId.m_nativeData) + " Kicked by room moderator", "", localModeration.Observe(target).id });
                 }
                 else
                 {
-                    target->SetTeam(target->m_teamId == 1 ? 2 : 1);
+                    roomControl.teams.Submit({ TeamAction::ById, target->m_onlineId.m_nativeData,
+                        3 - target->m_teamId, localModeration.Observe(target).id });
                 }
             }
             return false;
@@ -489,7 +519,7 @@ void Server::BroadcastMessage(const std::string& message, const std::string& use
 {
     char* dummyName = StringUtils::CopyWithArena(username, FB_SERVER_ARENA);
 
-    ServerPlayer dummyPlayer;
+    ServerPlayer dummyPlayer{};
     dummyPlayer.m_name = dummyName;
     dummyPlayer.m_teamId = kServerTeamAdminMarker;
     Server_sendChatMessage(channel, message.c_str(), &dummyPlayer);
@@ -533,6 +563,7 @@ __int64 ServerCtorHk(void* inst, ServerSpawnInfo& info, SocketManager* socketMan
         //  g_program->InitializeConsole();
     }
 
+    SetRoomReady(false);
     localModeration.Clear();
     g_program->m_server->m_playerManager = info.playerManager;
     g_program->m_server->m_serverInstance = inst;
@@ -636,15 +667,15 @@ __int64 SettingsManagerApplyHk(__int64 inst, __int64* a2, char* script, BYTE* a4
     return result;
 }
 
+static std::atomic_bool playerListChanged{ false };
+
 void ServerPlayerSetTeamIdHk(ServerPlayer* inst, int teamId)
 {
     static const auto trampoline = HookManager::Call(ServerPlayerSetTeamIdHk);
     trampoline(inst, teamId);
 
-    if (!inst->IsAIPlayer())
-    {
-        g_program->GetAPI()->GetServerManagement()->SendPlayerList();
-    }
+    // During a switch the old player and the roster may already be invalid.
+    playerListChanged.store(true, std::memory_order_relaxed);
 }
 
 void PresenceBackendManagerAddBackendHk(void* inst, TypeObject* backend)
@@ -705,6 +736,85 @@ bool MessageStreamAddMessageHk(void* inst, TypeObject* message)
     return trampoline(inst, message);
 }
 
+static bool IsTeamPlayer(ServerPlayer* player)
+{
+    return player && !player->IsAIPlayer() && !player->IsSpectator() &&
+           (player->m_teamId == 1 || player->m_teamId == 2);
+}
+
+static void ProcessTeamChanges(Server* server)
+{
+    const auto ready = [server] {
+        return server->IsRunning() && server->m_levelLoaded && server->m_serverInstance && server->m_playerManager;
+    };
+    if (!ready()) return;
+
+    roomControl.teams.Process([&] {
+        std::vector<TeamMember> members;
+        const auto& players = server->m_playerManager->m_players;
+        for (size_t index = 0; index < players.size(); ++index)
+        {
+            auto* player = players[index];
+            if (!IsTeamPlayer(player)) continue;
+            members.push_back({ player->m_onlineId.m_nativeData, player->m_teamId,
+                localModeration.Observe(player).id, index, player->m_name ? player->m_name : "" });
+        }
+        return members;
+    }, [&](const TeamMember& member, int team) {
+        if (!ready()) return;
+        // Resolve again after every switch: SetTeam can reorder or remove players.
+        ServerPlayer* target = nullptr;
+        for (auto* player : server->m_playerManager->m_players)
+        {
+            if (!IsTeamPlayer(player) || player->m_onlineId.m_nativeData != member.id) continue;
+            if (target || player->m_teamId != member.team || localModeration.Observe(player).id != member.session) return;
+            target = player;
+        }
+        if (!target) return;
+        KYBER_LOG(Info, "[Teams] Switching session " << member.session << " from " << member.team << " to " << team);
+        target->SetTeam(team);
+    });
+}
+
+static void ExecuteRoomCommand(Server* server, const RoomCommand& command)
+{
+    const auto& name = command.name;
+    std::string_view args = command.args;
+    const auto first = RoomCommand::Token(args);
+    KYBER_LOG(Info, "[Room] Processing " << name);
+    if (name == "kyber.localmoderator")
+    {
+        uint32_t session = 0;
+        std::from_chars(first.data(), first.data() + first.size(), session);
+        if (g_program->m_isDedicatedServer && !server->m_onlineMode)
+            localModeration.SetModerator(session, args == "1");
+    }
+    else if (name == "kyber.kickplayerbyid" || name == "kyber.banplayerbyid")
+    {
+        uint64_t id = 0;
+        std::from_chars(first.data(), first.data() + first.size(), id);
+        auto* player = server->m_playerManager->GetPlayerOrSpectator(id);
+        if (!player || (command.targetSession && (localModeration.Observe(player).id != command.targetSession ||
+            localModeration.IsModerator(player)))) return;
+        const std::string reason = args.empty() ? (name == "kyber.banplayerbyid" ? "Banned by host" : "Kicked by host") : std::string(args);
+        server->KickPlayer(player, reason.c_str());
+    }
+    else if (name == "kyber.broadcast")
+        server->BroadcastMessage(command.args, "ADMIN", ChatChannel_Admin);
+    else if (name == "kyber.restart")
+        Server_setCompleted();
+    else if (name == "kyber.loadlevel")
+        server->LoadNextLevel(std::string(first).c_str(), std::string(args).c_str());
+    else if (name == "kyber.addlevel")
+        server->m_mapRotation.AddEntry(std::string(first), std::string(args));
+    else
+    {
+        // Native settings and level-provided triggers are owned by Frostbite.
+        const auto text = command.args.empty() ? command.originalName : command.originalName + " " + command.args;
+        g_program->m_console->EnqueueCommand(text.c_str());
+    }
+}
+
 void ServerUpdatePassPreFrameHk(void* inst, const UpdateParameters& params)
 {
     static const auto trampoline = HookManager::Call(ServerUpdatePassPreFrameHk);
@@ -714,6 +824,14 @@ void ServerUpdatePassPreFrameHk(void* inst, const UpdateParameters& params)
         g_program->m_entityManager->UpdateEntities(Realm_Server, params);
     }
 
+    auto* server = g_program->m_server;
+    if (playerListChanged.exchange(false, std::memory_order_relaxed) && server->m_onlineMode && server->m_levelLoaded)
+    {
+        g_program->GetAPI()->GetServerManagement()->SendPlayerList();
+    }
+    if (server->IsRunning() && server->m_levelLoaded && server->m_serverInstance && server->m_playerManager)
+        roomControl.commands.Process([server](const RoomCommand& command) { ExecuteRoomCommand(server, command); });
+    ProcessTeamChanges(server);
     if (g_program->m_isDedicatedServer)
     {
         CommonInterfaceService::PublishDedicatedState();
@@ -747,19 +865,10 @@ __int64 ServerLevelUpdateLoadHk(void* inst, __int64 loadInfo)
     uint32_t loadState = *reinterpret_cast<uint32_t*>(loadInfo + 0x6E8);
     if (loadState == 7 && g_program->m_server->m_creationInfo) // ServerLoadState_Done
     {
-        KYBER_LOG(Info, "[Server] Level loaded, executing startup commands");
-
         if (g_program->m_server->m_runningHosted)
         {
             g_program->m_server->OnLevelLoaded();
         }
-
-        for (const auto& command : g_program->m_server->m_creationInfo->loadCommands)
-        {
-            g_program->m_console->EnqueueCommand(command.c_str());
-        }
-
-        g_program->m_server->m_creationInfo->loadCommands.clear();
     }
 
     return result;
@@ -1063,11 +1172,7 @@ void Server::OnClientStartup()
 
 void Server::SendConsoleMessage(const std::string& message)
 {
-    if (!IsRunning())
-    {
-        return;
-    }
-
+    if (!IsRunning() || !m_onlineMode) return;
     g_program->GetAPI()->GetServerManagement()->SendConsoleMessage(message);
 }
 
@@ -1077,6 +1182,7 @@ void Server::Stop()
     KYBER_LOG(
         Info, "LAN_STAGE[server.stop] runningHosted=" << m_runningHosted << " onlineMode=" << m_onlineMode << " serverId=" << m_serverId);
 
+    SetRoomReady(false);
     m_runningHosted = false;
     m_heartbeatTimer = 0.f;
     localModeration.Clear();

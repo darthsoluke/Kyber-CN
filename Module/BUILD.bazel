@@ -43,7 +43,7 @@ grpc_proto_library(
 
 cc_binary(
     name = "Kyber",
-    srcs = glob(["Source/**/*.cpp"]),
+    srcs = glob(["Source/**/*.cpp", "Source/**/*.h", "Public/**/*.h"]),
     includes = [
         "Public",
     ],

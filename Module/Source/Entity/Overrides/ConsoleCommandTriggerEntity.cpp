@@ -18,10 +18,11 @@ ConsoleCommandTriggerEntity::ConsoleCommandTriggerEntity(EntityManager* entityMa
 {
     auto delegate = fastdelegate::MakeDelegate(this, &ConsoleCommandTriggerEntity::Execute);
 
+    if (!data->CommandName || !*data->CommandName) return;
     m_name = data->CommandName;
 
     // We override it in Console.cpp
-    if (strcmp(data->CommandName, "restart") == 0)
+    if (_stricmp(data->CommandName, "restart") == 0)
     {
         return;
     }
@@ -33,31 +34,25 @@ ConsoleCommandTriggerEntity::ConsoleCommandTriggerEntity(EntityManager* entityMa
 
 ConsoleCommandTriggerEntity::~ConsoleCommandTriggerEntity()
 {
-    g_program->m_console->UnregisterCommand(m_name.c_str());
+    if (g_program->m_console && !m_name.empty())
+        g_program->m_console->UnregisterCommand(m_name.c_str(), "Kyber", fastdelegate::MakeDelegate(this, &ConsoleCommandTriggerEntity::Execute));
 }
 
 void ConsoleCommandTriggerEntity::Execute(ConsoleContext& cc)
 {
-    m_commandCount++;
+    m_commandCount.store(1);
 }
 
 void ConsoleCommandTriggerEntity::Update(const UpdateParameters& params)
 {
-    if (m_commandCount == 0)
+    if (!m_commandCount.exchange(0))
     {
         return;
     }
 
-    // TODO: Set arguments with WriteField and the params in ConsoleContext.
-    // Will require there to be more than just a counter.
-
     void* prev = RealmContext_setCurrentContext(g_realmContext[m_nativeEntity->GetRealm()]);
-    for (int i = 0; i < m_commandCount; ++i)
-    {
-        FireEvent("OnCommand");
-    }
+    KYBER_LOG(Info, "[Room] Trigger " << m_name);
+    FireEvent("OnCommand");
     RealmContext_setCurrentContext(prev);
-
-    m_commandCount = 0;
 }
 } // namespace Kyber

@@ -6,6 +6,7 @@
 
 #include <Core/DebugHooks.h>
 #include <Core/Console.h>
+#include <atomic>
 
 namespace Kyber
 {
@@ -21,6 +22,6 @@ public:
 private:
     std::string m_name;
 
-    int m_commandCount;
+    std::atomic<int> m_commandCount;
 };
 } // namespace Kyber

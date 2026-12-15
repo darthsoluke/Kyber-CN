@@ -29,13 +29,15 @@ void OnSdkMessageAvailable(void* callbackHandle)
 
 void VoipMuteCommand(ConsoleContext& cc)
 {
-    VoipManager* manager = g_program->m_client->m_voipManager;
+    VoipManager* manager = g_program->m_client ? g_program->m_client->m_voipManager : nullptr;
+    if (!manager) return;
     manager->SetMuted(true);
 }
 
 void VoipListCaptureDevicesCommand(ConsoleContext& cc)
 {
-    VoipManager* manager = g_program->m_client->m_voipManager;
+    VoipManager* manager = g_program->m_client ? g_program->m_client->m_voipManager : nullptr;
+    if (!manager) return;
     cc << "Capture devices:\n";
 
     int i = 0;
@@ -50,11 +52,13 @@ void VoipListCaptureDevicesCommand(ConsoleContext& cc)
 
 void VoipSetCaptureDeviceCommand(ConsoleContext& cc)
 {
-    VoipManager* manager = g_program->m_client->m_voipManager;
+    VoipManager* manager = g_program->m_client ? g_program->m_client->m_voipManager : nullptr;
+    if (!manager) return;
 
     auto stream = cc.stream();
-    int id;
+    int id = -1;
     stream >> id;
+    if (id < 0 || static_cast<size_t>(id) >= manager->GetCaptureDevices().size()) return;
 
     const auto& device = manager->GetCaptureDevices()[id];
     cc << "Changing capture device to " << device.displayName;
@@ -64,11 +68,13 @@ void VoipSetCaptureDeviceCommand(ConsoleContext& cc)
 
 void VoipSetInputVolumeCommand(ConsoleContext& cc)
 {
-    VoipManager* manager = g_program->m_client->m_voipManager;
+    VoipManager* manager = g_program->m_client ? g_program->m_client->m_voipManager : nullptr;
+    if (!manager) return;
 
     auto stream = cc.stream();
-    float volume;
+    float volume = -1;
     stream >> volume;
+    if (!std::isfinite(volume) || volume < 0 || volume > 100) return;
 
     cc << "Changing input volume to " << volume;
     manager->SetInputVolume(volume);
@@ -76,11 +82,13 @@ void VoipSetInputVolumeCommand(ConsoleContext& cc)
 
 void VoipSetSpeakerVolumeCommand(ConsoleContext& cc)
 {
-    VoipManager* manager = g_program->m_client->m_voipManager;
+    VoipManager* manager = g_program->m_client ? g_program->m_client->m_voipManager : nullptr;
+    if (!manager) return;
 
     auto stream = cc.stream();
-    float volume;
+    float volume = -1;
     stream >> volume;
+    if (!std::isfinite(volume) || volume < 0 || volume > 100) return;
 
     cc << "Changing speaker volume to " << volume;
     manager->SetSpeakerVolume(volume);

@@ -118,7 +118,7 @@ class IngameActions extends StatelessWidget {
               return;
             }
 
-            context.read<ModerationCubit>().sendCommand(message);
+            context.read<ModerationCubit>().broadcast(message);
           },
         ),
         _buttonItem(

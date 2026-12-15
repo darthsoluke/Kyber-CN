@@ -164,6 +164,7 @@ void SavePlayerDataCommand(ConsoleContext& cc)
     std::string playerName;
     stream >> playerName;
 
+    if (!g_program->m_server->m_levelLoaded || !g_program->m_server->m_playerManager || playerName.empty()) return;
     ServerPlayer* player = g_program->m_server->m_playerManager->GetPlayer(playerName.c_str());
     if (player == nullptr)
     {
@@ -184,6 +185,7 @@ void SetUnlockCommand(ConsoleContext& cc, bool grant)
     std::string assetGuid;
     stream >> playerName >> assetGuid;
 
+    if (!g_program->m_server->m_levelLoaded || !g_program->m_server->m_playerManager || playerName.empty()) return;
     ServerPlayer* player = g_program->m_server->m_playerManager->GetPlayer(playerName.c_str());
     if (player == nullptr)
     {
@@ -248,7 +250,7 @@ void PersistenceManager::Initialize()
 
     Hook::ApplyQueuedActions();
 
-    g_program->m_consoleRegistrationCallbacks.push_back([&]() {
+    if (g_program->m_server->m_onlineMode) g_program->m_consoleRegistrationCallbacks.push_back([]() {
         RegisterConsoleCommand(&LogPlayerStats, "LogPlayerStats");
         RegisterConsoleCommand(&GrantUnlockCommand, "GrantUnlock", "<player> <guid>");
         RegisterConsoleCommand(&RevokeUnlockCommand, "RevokeUnlock", "<player> <guid>");

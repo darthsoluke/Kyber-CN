@@ -114,6 +114,11 @@ enum FailureArea {
     }
     if (has('ea_license_network') || (this == host && has('tls handshake eof')))
       return 'room.eaNetwork';
+    if (this == control && grpc == StatusCode.invalidArgument)
+      return 'room.commandInvalid';
+    if (this == control && grpc == StatusCode.failedPrecondition)
+      return 'room.commandBusy';
+    if (has('ea activation failed')) return 'room.activation';
     if (has('ea_license_http_429')) return 'room.eaLimit';
     if (has('ea_license_http_5')) return 'room.eaUnavailable';
     if (any([
@@ -123,7 +128,6 @@ enum FailureArea {
       'invalid cipher',
       'invalid_grant',
       'login failed',
-      'ea activation failed',
       'lsx challengeresponse',
       'invalid redirect',
       'failed to find auth code',

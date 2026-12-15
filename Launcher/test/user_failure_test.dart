@@ -16,7 +16,22 @@ void main() {
     response: Response<void>(requestOptions: options, statusCode: code),
   );
   final cases = <(FailureArea, Object, String)>[
+    (
+      FailureArea.control,
+      const GrpcError.invalidArgument('bad arguments'),
+      'room.commandInvalid',
+    ),
+    (
+      FailureArea.control,
+      const GrpcError.failedPrecondition('loading'),
+      'room.commandBusy',
+    ),
     (FailureArea.modSync, 'Mod transfer conflict', 'pack.conflict'),
+    (
+      FailureArea.host,
+      'EA activation failed. Check the EA error dialog.',
+      'room.activation',
+    ),
     (FailureArea.host, 'EA_LICENSE_NETWORK', 'room.eaNetwork'),
     (FailureArea.host, 'EA_LICENSE_HTTP_429', 'room.eaLimit'),
     (FailureArea.host, 'EA_LICENSE_HTTP_502', 'room.eaUnavailable'),

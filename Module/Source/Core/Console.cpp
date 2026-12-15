@@ -4,7 +4,7 @@
 #include <cstdint>
 #define _WINSOCKAPI_
 #include <Core/Console.h>
-#include <Core/LocalModeration.h>
+#include <Core/RoomControl.h>
 
 #include <Hook/HookManager.h>
 #include <Base/Log.h>
@@ -30,12 +30,6 @@ namespace Kyber
 TL_DECLARE_FUNC(0x145478280, void*, AllocatingBuffer_writeEx, void* inst, const void* source, uint64_t size);
 TL_DECLARE_FUNC(0x1401B4EB0, void, ConsoleRegistry_registerConsoleMethods, const char* groupName, ConsoleMethod* methods, int count);
 TL_DECLARE_FUNC(0x1453ECF10, SINGLE_ARG(eastl::fixed_vector<InstanceMethod, 128>&), ConsoleRegistry_getInstanceMethods);
-TL_DECLARE_FUNC(0x14BEC6FE0, void*, NetworkSettingsMessage_ctor, void* inst);
-TL_DECLARE_FUNC(0x141BCE400, void, ServerPlayerExtent4_setActiveKit, ServerPlayerExtent* inst, uint32_t gpId, uint32_t unk0,
-    uint32_t vurId, uint32_t skinInfoId);
-TL_DECLARE_FUNC(0x141BCFC40, void, ServerPlayerExtent4_updateActiveKit, ServerPlayerExtent* inst, uint32_t gpId, void** selectionInfo, __int64 garbage);
-TL_DECLARE_FUNC(0x14D8987B0, void, PlayerAbilityPickedUpMessage_ctor, PlayerAbilityPickedUpMessage* inst, LocalPlayerId localPlayerId);
-
 void ConsoleContext::pushOutput(const std::string& out)
 {
     AllocatingBuffer_writeEx(this, out.c_str(), out.size());
@@ -45,72 +39,40 @@ void ConsoleRegistry_registerInstanceMethod(FastDelegate1<ConsoleContext&, void>
 {
     for (InstanceMethod& m : ConsoleRegistry_getInstanceMethods())
     {
-        if (strcmp(m.name, name) == 0)
+        if (m.name && m.groupName && strcmp(m.groupName, groupName) == 0 && strcmp(m.name, name) == 0)
         {
             m.func = method;
             return;
         }
     }
 
-    InstanceMethod& m = ConsoleRegistry_getInstanceMethods().push_back();
+    auto& methods = ConsoleRegistry_getInstanceMethods();
+    if (methods.size() >= 128) return;
+    InstanceMethod& m = methods.push_back();
     m.description = "";
     m.func = method;
     m.groupName = StringUtils::CopyWithArena(groupName);
     m.name = StringUtils::CopyWithArena(name);
 }
 
-void RestartCommand(ConsoleContext& cc)
+static void QueueRoomCommand(ConsoleContext& cc, const char* name)
 {
-    Server_setCompleted();
+    const std::string command = std::string("Kyber.") + name + " " + (cc.rawArguments ? cc.rawArguments : "");
+    if (SubmitRoomCommand(command) != RoomResult::Accepted)
+        cc << "Invalid arguments or room not ready";
 }
+
+void RestartCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "Restart"); }
+void LoadLevelCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "LoadLevel"); }
+void AddLevelCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "AddLevel"); }
+void LocalModeratorCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "LocalModerator"); }
+void KickPlayerByIdCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "KickPlayerById"); }
+void BanPlayerByIdCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "BanPlayerById"); }
+void BroadcastCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "Broadcast"); }
 
 void MinecraftBridgeStatusCommand(ConsoleContext& cc)
 {
     cc << MinecraftBridgeStatusJson();
-}
-
-void LoadLevelCommand(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    std::string level;
-    std::string mode;
-    stream >> level >> mode;
-
-    g_program->m_server->LoadNextLevel(level.c_str(), mode.c_str());
-}
-
-void LoadSPLevelCommand(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    std::string level;
-    std::string startPoint;
-    std::string initialSubLevel;
-    stream >> level >> startPoint >> initialSubLevel;
-
-    g_program->m_server->LoadNextLevel(level.c_str(), "Campaign", startPoint.c_str(), initialSubLevel.c_str());
-}
-
-void LoadSPLevel2Command(ConsoleContext& cc)
-{
-    g_program->m_server->LoadNextLevel(
-        "Levels/SP/RootLevel/RootLevel", "Campaign", "S0700_GP_CP02_Escape", "Levels/SP/A2/M2BES/DS02/A2_M2BES_DS02");
-}
-
-void AddLevelCommand(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    std::string level;
-    std::string mode;
-    stream >> level >> mode;
-
-    g_program->m_server->m_mapRotation.AddEntry(level.c_str(), mode.c_str());
-    KYBER_LOG(Info, "Added " << level << ":" << mode << " to the map rotation");
-}
-
-Message* SendStatProgressMessageCtorHk(void* inst, __int64 category, __int64 type, __int64 localPlayerId)
-{
-    static auto trampoline = HookManager::Call(SendStatProgressMessageCtorHk);
-    return trampoline(inst, category, type, localPlayerId);
 }
 
 eastl::string ConsoleRegistryExecuteConsoleCommandHk(const char* cmdString, bool force)
@@ -125,360 +87,11 @@ eastl::string ConsoleRegistryExecuteConsoleCommandHk(const char* cmdString, bool
     return trampoline(cmdString, force);
 }
 
-// this code is utterly horrific and has no need being such,
-// it makes a SendStatProgressMessage that is 0x38 in size and then sets its vtable to whatever that is
-void SendStatsCommand(ConsoleContext& cc)
-{
-    KYBER_LOG(Info, "Dispatching message");
-    void* messageManager = g_program->m_server->GetServerGameContext()->messageManager;
-    __int64 test[7];
-    SendStatProgressMessageCtorHk(test, 0x7C89B9B7, 0x933E652C, 0xFF);
-    *test = (__int64)0x1431E06F0;
-    MessageManagerDispatchMessageHk(messageManager, (Message*)test);
-    KYBER_LOG(Info, "Dispatched message");
-}
-
-void ServerPlayerExtentDebugCommand(ConsoleContext& cc)
-{
-    ServerPlayer* player = g_program->m_server->m_playerManager->m_players[0];
-    KYBER_LOG(Info, "----- Server Player Extents -----");
-
-    // Magix forced me to comment what this means:
-    // This magic offset is the first node of a linked list
-    // of server player extents.
-
-    uint32_t* extentRegistration = reinterpret_cast<uint32_t*>(0x143AB6FA0);
-    while (extentRegistration)
-    {
-        TypeObject* extent = reinterpret_cast<TypeObject*>(reinterpret_cast<__int64>(player) + *extentRegistration);
-        KYBER_LOG(Info, "Extent: " << std::hex << extent << " : " << extent->getType()->getName() 
-            << " Offset: " << std::hex << extentRegistration[0] <<  " Size: " << std::hex << extentRegistration[1]);
-        extentRegistration = *reinterpret_cast<uint32_t**>(reinterpret_cast<uintptr_t>(extentRegistration) + 0x38);
-    }
-}
-
-void DebugServerPlayerManagerAddressCommand(ConsoleContext& cc)
-{
-    KYBER_LOG(Info, "Player Manager: " << std::hex << g_program->m_server->m_playerManager);
-}
-
-void TestSetPlayerActiveKit(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    std::string playerName;
-    int gp;
-    int maxCount;
-    int vurId;
-    int skinInfo;
-    stream >> playerName >> gp >> maxCount >> vurId >> skinInfo;
-
-    ServerPlayer* serverPlayer = g_program->m_server->m_playerManager->GetPlayer(playerName.c_str());
-    ServerPlayerExtent* extent = serverPlayer->GetExtent(ServerPlayerExtent4::s_registration);
-    ServerPlayerExtent4_setActiveKit(extent, gp, maxCount, vurId, skinInfo);
-    cc << "Done";
-}
-
-void TestUpdateActiveKit(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    std::string playerName;
-    uint32_t gp;
-    stream >> playerName >> gp;
-
-    ServerPlayer* serverPlayer = g_program->m_server->m_playerManager->GetPlayer(playerName.c_str());
-    ServerPlayerExtent* extent = serverPlayer->GetServerPlayerExtent4();
-
-    __int64 data1[6];
-    __int64 data2[1];
-    void* data1Ptr = &data1[1];
-    void* data2Ptr = &data2[0];
-
-    Asset* assets1[3];
-    assets1[0] = reinterpret_cast<Asset*>(ResourceManagerLookupDataContainer("Gameplay/Equipment/Abilities/Ability_BattleCommand/SC_Trooper_37"));
-
-    // ServerPlayerExtent4_updateActiveKit(extent, gp, (void**)0x142D6CDE0, (void**)0x142D6CDE0);
-    ServerPlayerExtent4_updateActiveKit(extent, 1605240203, reinterpret_cast<void**>(&assets1), (__int64)0x142D6CDE0);
-    cc << "Done";
-}
-
-void TestSetAbility(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    std::string playerName;
-    uint32_t abilityId;
-    uint32_t slot;
-    stream >> playerName >> abilityId >> slot;
-
-    ServerPlayer* serverPlayer = g_program->m_server->m_playerManager->GetPlayer(playerName.c_str());
-
-    PlayerAbilityPickedUpMessage* message = (PlayerAbilityPickedUpMessage*)FB_SERVER_ARENA->alloc(sizeof(PlayerAbilityPickedUpMessage));
-    PlayerAbilityPickedUpMessage_ctor(message, serverPlayer->m_localPlayerId);
-
-    message->playerId = serverPlayer->m_onlineId.m_nativeData;
-    message->abilityId = abilityId;
-    message->playerAbilityCategory = slot;
-
-    g_program->m_server->GetServerGameContext()->serverPeer->SendMessage(message);
-    MessageManager_queueMessage(g_program->m_server->GetServerGameContext()->messageManager, reinterpret_cast<Message*>(message), 0.0f);
-
-    cc << "Done";
-}
-
-void SaveLocationCommand(ConsoleContext& cc)
-{
-    // ClientSoldierEntity* entity = ClientGameContext::Get()->GetPlayerManager()->GetLocalPlayer()->controlledControllable;
-
-    ClientSoldierEntity* entity = nullptr;
-    if (entity == nullptr)
-    {
-        return;
-    }
-
-    Vec3 location = entity->clientSoldierPrediction->Location;
-    KYBER_LOG(Info, "Player X: " << location.x << " Y: " << location.y << " Z: " << location.z);
-
-    std::ofstream outfile;
-
-    outfile.open("PlayerLocations.txt", std::ios_base::app | std::ios_base::app); // append instead of overwrite
-    outfile << location.x << "," << location.y << "," << location.z;
-    outfile << std::endl;
-}
-
-void CrashGameCommand(ConsoleContext& cc)
-{
-    int* ptr = nullptr;
-    *ptr = 1;
-}
-
-void SetTeamCommand(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    std::string playerName;
-    int team;
-    stream >> playerName >> team;
-
-    ServerPlayer* player = g_program->m_server->m_playerManager->GetPlayer(playerName.c_str());
-    if (player == nullptr)
-    {
-        cc << "Couldn't find player " << playerName;
-        return;
-    }
-
-    player->SetTeam(team);
-    cc << "Set " << playerName << " to team " << team;
-}
-
-void SetTeamByIndexCommand(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    int index;
-    int team;
-    stream >> index >> team;
-
-    auto& players = g_program->m_server->m_playerManager->m_players;
-    if (players.size() <= index)
-    {
-        cc << "Player index out of bounds";
-        return;
-    }
-
-    ServerPlayer* player = players[index];
-    if (player == nullptr)
-    {
-        cc << "Couldn't find player at " << index;
-        return;
-    }
-
-    player->SetTeam(team);
-    cc << "Set " << player->m_name << " to team " << team;
-}
-
-void SetTeamByIdCommand(ConsoleContext& cc)
-{
-    auto stream = cc.stream();
-    uint64_t id;
-    int team;
-    stream >> id >> team;
-
-    ServerPlayer* player = g_program->m_server->m_playerManager->GetPlayer(id);
-    if (player == nullptr)
-    {
-        cc << "Couldn't find player " << id;
-        return;
-    }
-
-    player->SetTeam(team);
-    cc << "Set " << player->m_name << " to team " << team;
-}
-
-std::string RemainingArgumentsAfterFirstToken(const char* rawArguments)
-{
-    if (rawArguments == nullptr)
-    {
-        return "";
-    }
-
-    std::string arguments(rawArguments);
-    size_t firstTokenEnd = arguments.find(' ');
-    if (firstTokenEnd == std::string::npos)
-    {
-        return "";
-    }
-
-    size_t remainingStart = arguments.find_first_not_of(' ', firstTokenEnd);
-    if (remainingStart == std::string::npos)
-    {
-        return "";
-    }
-
-    return arguments.substr(remainingStart);
-}
-
-void LocalModeratorCommand(ConsoleContext& cc)
-{
-    std::istringstream stream(cc.rawArguments ? cc.rawArguments : "");
-    uint32_t session = 0;
-    int enabled = 0;
-    if (!g_program->m_isDedicatedServer || g_program->m_server->m_onlineMode || !(stream >> session >> enabled) || (enabled != 0 && enabled != 1) ||
-        !localModeration.SetModerator(session, enabled == 1))
-    {
-        cc << "No matching local session";
-    }
-}
-
-void KickPlayerByIdCommand(ConsoleContext& cc)
-{
-    if (!g_program->m_server->IsRunning() || g_program->m_server->m_playerManager == nullptr)
-    {
-        cc << "This is a server command, and you aren't running a server!";
-        return;
-    }
-
-    auto stream = cc.stream();
-    uint64_t id = 0;
-    stream >> id;
-
-    if (id == 0)
-    {
-        cc << "Invalid player id";
-        return;
-    }
-
-    ServerPlayer* player = g_program->m_server->m_playerManager->GetPlayerOrSpectator(id);
-    if (player == nullptr)
-    {
-        cc << "Couldn't find player " << id;
-        return;
-    }
-
-    std::string reason = RemainingArgumentsAfterFirstToken(cc.rawArguments);
-    if (reason.empty())
-    {
-        reason = "Kicked by host";
-    }
-
-    const std::string playerName = player->m_name;
-    g_program->m_server->KickPlayer(player, reason.c_str());
-    cc << "Kicked " << playerName << " (" << id << ")";
-}
-
-void BanPlayerByIdCommand(ConsoleContext& cc)
-{
-    if (!g_program->m_server->IsRunning() || g_program->m_server->m_playerManager == nullptr)
-    {
-        cc << "This is a server command, and you aren't running a server!";
-        return;
-    }
-
-    auto stream = cc.stream();
-    uint64_t id = 0;
-    stream >> id;
-
-    if (id == 0)
-    {
-        cc << "Invalid player id";
-        return;
-    }
-
-    ServerPlayer* player = g_program->m_server->m_playerManager->GetPlayerOrSpectator(id);
-    if (player == nullptr)
-    {
-        cc << "Couldn't find player " << id;
-        return;
-    }
-
-    std::string reason = RemainingArgumentsAfterFirstToken(cc.rawArguments);
-    if (reason.empty())
-    {
-        reason = "Banned by host";
-    }
-
-    const std::string playerName = player->m_name;
-    g_program->m_server->KickPlayer(player, reason.c_str());
-    cc << "Banned " << playerName << " (" << id << ")";
-}
-
-void FullTeamSwapCommand(ConsoleContext& cc)
-{
-    auto& playerList = g_program->m_server->GetServerGameContext()->serverPlayerManager->m_players;
-    for (ServerPlayer* player : playerList)
-    {
-        if (player == nullptr || player->IsAIPlayer())
-        {
-            continue;
-        }
-        player->SetTeam(player->m_teamId != 1 ? 1 : 2);
-    }
-
-    cc << "Successfully swapped both teams to the opposite side";
-}
-
-// This function is not extremely optimized, its meant to be readable
-// Logic ported from PluginExamples/BotBalancer
-void ShuffleTeamsCommand(ConsoleContext& cc)
-{
-    // Create new vector of purely real players
-    eastl::vector<ServerPlayer*> players;
-    players.reserve(64);
-
-    auto& playerList = g_program->m_server->GetServerGameContext()->serverPlayerManager->m_players;
-    for (ServerPlayer* player : playerList)
-    {
-        if (player == nullptr || player->IsAIPlayer())
-        {
-            continue;
-        }
-        players.push_back(player);
-    }
-
-    uint32_t playerCount = players.size();
-
-    eastl::vector<int> randomTeamList(playerCount);
-    for (int i = 0; i < playerCount - (playerCount / 2); i++)
-    {
-        randomTeamList[i] = 1;
-    }
-
-    for (int i = playerCount - (playerCount / 2); i < playerCount; i++)
-    {
-        randomTeamList[i] = 2;
-    }
-
-    // Randomize list with Fisher-Yates (https://en.wikipedia.org/wiki/Fisher%E2%80%93Yates_shuffle)
-    for (int i = playerCount - 1; i >= 0; i--) 
-    {
-        int j = rand() % (i + 1);
-        eastl::swap(randomTeamList[i], randomTeamList[j]);
-    }
-
-    for (int i = 0; i < playerCount; i++)
-    {
-        players[i]->SetTeam(randomTeamList[i]);
-        KYBER_LOG(Debug, "Player " << players[i]->m_name << " set to team " << players[i]->m_teamId);
-    }
-
-    cc << "Successfully shuffled teams.";
-}
+void SetTeamCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "SetTeam"); }
+void SetTeamByIndexCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "SetTeamByIndex"); }
+void SetTeamByIdCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "SetTeamById"); }
+void FullTeamSwapCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "FullTeamSwap"); }
+void ShuffleTeamsCommand(ConsoleContext& cc) { QueueRoomCommand(cc, "ShuffleTeams"); }
 
 // straight from ChatGPT. std::stof() can raise exceptions if given an invalid input and
 // we really want to avoid that.
@@ -591,17 +204,6 @@ void GiveBattlepointsCommand(ConsoleContext& cc)
     cc << "Gave " << playerName << " " << amount << " battlepoints, now has " << player->GetServerPlayerExtent4()->m_battlepoints << " total";
 }
 
-void BroadcastCommand(ConsoleContext& cc)
-{
-    if (!g_program->m_server->IsRunning())
-    {
-        cc << "This is a server command, and you aren't running a server!";
-        return;
-    }
-
-    g_program->m_server->BroadcastMessage(cc.rawArguments, "ADMIN", ChatChannel_Admin);
-}
-
 void HotReloadLuaCommand(ConsoleContext& cc)
 {
     if (g_program->m_scriptManager == nullptr)
@@ -636,10 +238,14 @@ void HotReloadLuaCommand(ConsoleContext& cc)
 
 void JoinServerCommand(ConsoleContext& cc)
 {
-    auto stream = cc.stream();
+    std::istringstream stream(cc.rawArguments ? cc.rawArguments : "");
     std::string ip;
-    uint16_t port;
-    stream >> ip >> port;
+    int port = 0;
+    if (!(stream >> ip >> port) || port < 1 || port > 65535 || !g_program->m_client)
+    {
+        cc << "Expected host and port";
+        return;
+    }
 
     cc << "Connecting to " << ip << ":" << port << "...";
     g_program->m_client->JoinServer("", ip, port, "", false);
@@ -697,7 +303,6 @@ Console::Console()
     KYBER_LOG(Info, "[Console] Initializing Console Commands");
     HookManager::CreateHook(HOOK_OFFSET(0x1474DA700), EntityFactoryInternalCreateEntityHk);
     //HookManager::CreateHook(HOOK_OFFSET(0x1473295D0), OnCreateHelperHk);
-    //HookManager::CreateHook(HOOK_OFFSET(0x140196CF0), SendStatProgressMessageCtorHk);
     HookManager::CreateHook(HOOK_OFFSET(0x1401A8980), ConsoleRegistryExecuteConsoleCommandHk);
     Hook::ApplyQueuedActions();
 
@@ -711,50 +316,34 @@ Console::Console()
     RegisterConsoleCommand(&RestartCommand, "Restart");
     RegisterConsoleCommand(&MinecraftBridgeStatusCommand, "MinecraftBridgeStatus");
     RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<level> <mode>");
-    RegisterConsoleCommand(&LoadSPLevelCommand, "LoadSPLevel", "<level> <startPoint> <initialSubLevel>");
-    RegisterConsoleCommand(&LoadSPLevel2Command, "LoadSPLevel2");
     RegisterConsoleCommand(&AddLevelCommand, "AddLevel", "<level> <mode>");
-    RegisterConsoleCommand(&SendStatsCommand, "SendStats");
-    RegisterConsoleCommand(&ServerPlayerExtentDebugCommand, "ExtentDebug");
-    RegisterConsoleCommand(&DebugServerPlayerManagerAddressCommand, "PlayerManagerAddr");
-    RegisterConsoleCommand(&SaveLocationCommand, "SaveLocation");
-    RegisterConsoleCommand(&CrashGameCommand, "CrashGame");
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<player> <team>");
     RegisterConsoleCommand(&SetTeamByIndexCommand, "SetTeamByIndex", "<playerIndex> <team>");
-    RegisterConsoleCommand(&SetTeamByIdCommand, "SetTeamById", "<playerId> <team>");
+    RegisterConsoleCommand(&SetTeamByIdCommand, "SetTeamById", "<playerId> <team> [session]");
     RegisterConsoleCommand(&LocalModeratorCommand, "LocalModerator", "<session> <enabled>");
     RegisterConsoleCommand(&KickPlayerByIdCommand, "KickPlayerById", "<playerId> <reason>");
     RegisterConsoleCommand(&BanPlayerByIdCommand, "BanPlayerById", "<playerId> <reason>");
     RegisterConsoleCommand(&FullTeamSwapCommand, "FullTeamSwap");
     RegisterConsoleCommand(&ShuffleTeamsCommand, "ShuffleTeams");
+    RegisterConsoleCommand(&BroadcastCommand, "Broadcast", "<message>");
+    if (!g_program->m_isDedicatedServer)
+    {
+        RegisterConsoleCommand(&JoinServerCommand, "JoinServer", "<ip> <port>");
+    }
+#ifdef _DEBUG
     RegisterConsoleCommand(&TeleportCommand, "Teleport", "<player> <x> <y> <z>");
     RegisterConsoleCommand(&SetBattlepointsCommand, "SetBattlepoints", "<player> <amount>");
     RegisterConsoleCommand(&GiveBattlepointsCommand, "GiveBattlepoints", "<player> <amount>");
-    RegisterConsoleCommand(&BroadcastCommand, "Broadcast", "<message>");
-    RegisterConsoleCommand(&JoinServerCommand, "JoinServer", "<ip> <port>");
     RegisterConsoleCommand(&HotReloadLuaCommand, "HotReloadLua");
-    RegisterConsoleCommand(&TestSetPlayerActiveKit, "TestSetActive", "<player> <gpId> <unknown> <vurId> <skinInfoId>");
-    RegisterConsoleCommand(&TestUpdateActiveKit, "TestUpdateActive", "<player> <gpId>");
-    RegisterConsoleCommand(&TestSetAbility, "TestSetAbility", "<player> <abilityId> <slot>");
-
-    if (true || !g_program->m_isDedicatedServer)
-    {
-        return;
-    }
-
-    typedef FastDelegate<void(const char*, const char*, uint32_t)> HandlerDelegate_t;
-    auto s_outputHandlers = (eastl::vector<HandlerDelegate_t>*)0x143A5B1C0;
-
-    auto delegate = HandlerDelegate_t([](const char* tag, const char* line, uint32_t size) { std::cout << line; });
-    s_outputHandlers->push_back(delegate);
+#endif
 }
 
-void Console::UnregisterCommand(const char* name)
+void Console::UnregisterCommand(const char* name, const char* group, const FastDelegate1<ConsoleContext&, void>& owner)
 {
     eastl::fixed_vector<InstanceMethod, 128>& methods = ConsoleRegistry_getInstanceMethods();
     for (eastl::fixed_vector<InstanceMethod, 128>::iterator it = methods.begin(); it != methods.end();)
     {
-        if (strcmp(name, it->name) != 0)
+        if (!it->name || !it->groupName || strcmp(group, it->groupName) != 0 || strcmp(name, it->name) != 0 || it->func != owner)
         {
             ++it;
             continue;
@@ -768,7 +357,7 @@ void Console::UnregisterCommand(const char* name)
 void Console::EnqueueCommand(const char* cmd)
 {
     auto delegate = fastdelegate::FastDelegate<void(const char*)>([](const char* result) {
-        if (strlen(result) == 0)
+        if (!result || !*result)
         {
             return;
         }

@@ -8,6 +8,7 @@
 #include <Base/Log.h>
 #include <Core/Program.h>
 #include <Core/LocalModeration.h>
+#include <Core/RoomControl.h>
 #include <grpcpp/support/status.h>
 
 #include <FastDelegate.h>
@@ -43,7 +44,7 @@ void ReadServerState(Server* programServer, kyber_interface::ServerState* server
     {
         for (ServerPlayer* player : programServer->m_playerManager->m_players)
         {
-            if (player == nullptr || player->IsAIPlayer())
+            if (player == nullptr || !player->m_name || player->IsAIPlayer())
             {
                 continue;
             }
@@ -145,8 +146,30 @@ ServerUnaryReactor* CommonInterfaceService::RunCommand(
 {
     ServerUnaryReactor* reactor = context->DefaultReactor();
 
+    if (!g_program || !g_program->m_console)
+    {
+        reactor->Finish(Status(StatusCode::UNAVAILABLE, "Console not ready"));
+        return reactor;
+    }
+    if (g_program->m_isDedicatedServer && !g_program->m_server->m_onlineMode)
+    {
+        const auto result = SubmitRoomCommand(request->command());
+        if (result == RoomResult::Invalid)
+        {
+            reactor->Finish(Status(StatusCode::INVALID_ARGUMENT, "Unsupported room command or arguments"));
+            return reactor;
+        }
+        if (result == RoomResult::NotReady)
+        {
+            reactor->Finish(Status(StatusCode::FAILED_PRECONDITION, "Room is not ready for commands"));
+            return reactor;
+        }
+        reactor->Finish(Status::OK);
+        return reactor;
+    }
+
     auto delegate = fastdelegate::FastDelegate<void(const char*)>([](const char* result) {
-        if (strlen(result) == 0)
+        if (result == nullptr || *result == '\0')
         {
             return;
         }

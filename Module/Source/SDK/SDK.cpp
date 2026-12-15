@@ -232,12 +232,12 @@ ServerPlayer* ServerPlayerManager::GetPlayer(const char* name)
 {
     for (const auto& player : m_players)
     {
-        if (player->IsAIPlayer())
+        if (!player || player->IsAIPlayer())
         {
             continue;
         }
 
-        if (strcmp(player->m_name, name) != 0)
+        if (!player->m_name || !name || strcmp(player->m_name, name) != 0)
         {
             continue;
         }
@@ -252,12 +252,12 @@ ServerPlayer* ServerPlayerManager::GetSpectator(const char* name)
 {
     for (const auto& player : m_spectators)
     {
-        if (player->IsAIPlayer())
+        if (!player || player->IsAIPlayer())
         {
             continue;
         }
 
-        if (strcmp(player->m_name, name) != 0)
+        if (!player->m_name || !name || strcmp(player->m_name, name) != 0)
         {
             continue;
         }
@@ -272,7 +272,7 @@ ServerPlayer* ServerPlayerManager::GetPlayer(uint64_t id, bool includeAI)
 {
     for (const auto& player : m_players)
     {
-        if (!includeAI && player->IsAIPlayer())
+        if (!player || (!includeAI && player->IsAIPlayer()))
         {
             continue;
         }
@@ -292,7 +292,7 @@ ServerPlayer* ServerPlayerManager::GetSpectator(uint64_t id)
 {
     for (const auto& player : m_spectators)
     {
-        if (player->IsAIPlayer())
+        if (!player || player->IsAIPlayer())
         {
             continue;
         }

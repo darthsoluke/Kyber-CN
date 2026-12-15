@@ -18,7 +18,8 @@ public:
 
     ~TestCaseManager()
     {
-        //KYBER_LOG(Info, "Destroyed OBB Collision manager");
+        if (g_program->m_console)
+            g_program->m_console->UnregisterCommand("List", "TestCase", fastdelegate::MakeDelegate(this, &TestCaseManager::List));
     }
     
     void List(ConsoleContext& cc)

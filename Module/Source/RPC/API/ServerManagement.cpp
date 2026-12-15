@@ -232,7 +232,7 @@ void ServerManagementAPI::SendPlayerList()
 
     for (ServerPlayer* player : g_program->m_server->m_playerManager->m_players)
     {
-        if (player->IsAIPlayer())
+        if (!player || !player->m_name || player->IsAIPlayer())
         {
             continue;
         }

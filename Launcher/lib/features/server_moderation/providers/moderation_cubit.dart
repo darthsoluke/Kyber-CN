@@ -1,5 +1,6 @@
 import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -12,20 +13,23 @@ import 'package:kyber_launcher/features/server_host/services/external_dedicated_
 import 'package:kyber_launcher/features/server_host/widgets/settings_box/server_settings_box.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:logging/logging.dart';
-import 'package:rxdart/rxdart.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 class ModerationCubit extends Cubit<ModerationServerState> {
-  ModerationCubit() : super(const ModerationServerState()) {
-    botChangeStream = ReplaySubject<(int, int)>();
-    botChangeStream!
-        .debounceTime(const Duration(milliseconds: 300))
-        .listen(
-          (event) => sendCommand(
-            '/AutoPlayers.ForceFillGameplayBotsTeam${event.$1} ${event.$2}',
-          ),
-        );
+  ModerationCubit() : super(const ModerationServerState());
+
+  final _botTimers = <int, Timer>{};
+
+  void setBotCount(int team, int count) {
+    if ((team != 1 && team != 2) || count < 0 || count > 32) return;
+    final generation = _controlGeneration;
+    _botTimers[team]?.cancel();
+    _botTimers[team] = Timer(const Duration(milliseconds: 300), () {
+      _botTimers.remove(team);
+      if (isClosed || generation != _controlGeneration) return;
+      sendCommand('/AutoPlayers.ForceFillGameplayBotsTeam$team $count');
+    });
   }
 
   final _logger = Logger('moderation_cubit');
@@ -37,14 +41,11 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   int _localPollFailures = 0;
   int _controlGeneration = 0;
 
-  ReplaySubject<(int, int)>? botChangeStream;
-
   WebSocketChannel? _channel;
 
   @override
   Future<void> close() async {
     unloadServer();
-    await botChangeStream?.close();
     await super.close();
   }
 
@@ -163,22 +164,27 @@ class ModerationCubit extends Cubit<ModerationServerState> {
           ? 'Banned by host'
           : reason.trim();
       final player = _findPlayer(id);
+      if (player == null || id == '0')
+        throw StateError('Player no longer in the room');
       final entry = LocalBlacklistEntry(
         id: id,
-        name: player?.name ?? id,
+        name: player.name,
         reason: normalizedReason,
         expiresAt: duration == Duration.zero
             ? null
             : DateTime.now().add(duration),
       );
+      final generation = _controlGeneration;
+      await _sendLocalCommand(
+        'Kyber.BanPlayerById $id ${_consoleText(normalizedReason)}',
+        refreshAfter: false,
+      );
+      if (isClosed || generation != _controlGeneration) return;
       final entries =
           _loadLocalBlacklist().where((item) => item.id != id).toList()
             ..add(entry);
       _saveLocalBlacklist(entries);
       emit(state.copyWith(localBlacklistEntries: entries));
-      await _sendLocalCommand(
-        'Kyber.BanPlayerById $id ${_consoleText(normalizedReason)}',
-      );
       return;
     }
 
@@ -201,10 +207,12 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   }
 
   void swapTeam(ServerPlayer player) {
-    _logger.info('Swapping team for player ${player.id}');
-
-    final team = player.teamId == 1 ? 2 : 1;
-    sendCommand('/Kyber.SetTeamById ${player.id} $team');
+    if (player.teamId != 1 && player.teamId != 2) return;
+    final team = 3 - player.teamId;
+    final session = state.localControl && player.localSession != 0
+        ? ' ${player.localSession}'
+        : '';
+    sendCommand('/Kyber.SetTeamById ${player.id} $team$session');
   }
 
   void shuffleTeams() {
@@ -260,17 +268,36 @@ class ModerationCubit extends Cubit<ModerationServerState> {
     );
   }
 
+  void broadcast(String text) {
+    if (text.trim().isEmpty) return;
+    sendCommand('/Kyber.Broadcast ${_consoleText(text)}');
+  }
+
   void sendCommand(String input) {
     if (state.server == null) {
       return;
     }
 
-    final command = _normalizeCommand(input);
+    if (input.trim().isEmpty) return;
+    final command = _normalizeCommand(input.trim());
 
     if (state.localControl) {
+      final generation = _controlGeneration;
+      final ban = RegExp(
+        r'^Kyber\.BanPlayerById +(\d+)(?: +(.+))?$',
+        caseSensitive: false,
+      ).firstMatch(command);
+      final job = ban == null
+          ? _sendLocalCommand(command)
+          : banPlayer(
+              id: ban.group(1)!,
+              reason: ban.group(2) ?? '',
+              duration: Duration.zero,
+            );
       unawaited(
-        _sendLocalCommand(command).catchError((Object error, StackTrace stack) {
-          _logger.severe('Local command failed', error, stack);
+        job.catchError((Object error, StackTrace stack) {
+          if (isClosed || generation != _controlGeneration) return;
+          _logger.warning('Local command failed', error, stack);
           _appendCommand(FailureArea.control.describe(error));
         }),
       );
@@ -290,6 +317,10 @@ class ModerationCubit extends Cubit<ModerationServerState> {
 
   void unloadServer() {
     _controlGeneration++;
+    for (final timer in _botTimers.values) {
+      timer.cancel();
+    }
+    _botTimers.clear();
     _logger.info('Unloading server');
 
     unawaited(_channel?.sink.close());
@@ -428,11 +459,21 @@ class ModerationCubit extends Cubit<ModerationServerState> {
 
   String _normalizeCommand(String input) => switch (input) {
     final command when command.startsWith('/') => command.substring(1),
-    _ => 'Kyber.Broadcast $input',
+    _ => 'Kyber.Broadcast ${_consoleText(input)}',
   };
 
-  String _consoleText(String input) =>
-      input.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+  String _consoleText(String input) {
+    final clean = input.replaceAll(RegExp(r'[\x00-\x1f;|\x7f]+'), ' ').trim();
+    final buffer = StringBuffer();
+    var remaining = 127;
+    for (final code in clean.runes) {
+      final character = String.fromCharCode(code);
+      remaining -= utf8.encode(character).length;
+      if (remaining < 0) break;
+      buffer.write(character);
+    }
+    return buffer.toString();
+  }
 
   ServerPlayer? _findPlayer(String id) {
     for (final player in state.players) {
@@ -628,6 +669,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   }) async {
     _logger.info('Sending local dedicated command: $command');
     _appendCommand('> $command');
+    final generation = _controlGeneration;
     final client = _resolveLocalControlClient();
     if (!state.localControl || client == null) {
       throw StateError('Local dedicated server control instance is missing.');
@@ -639,7 +681,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
         )
         .timeout(const Duration(seconds: 3));
 
-    if (refreshAfter) {
+    if (refreshAfter && !isClosed && generation == _controlGeneration) {
       await _refreshLocalState();
     }
   }

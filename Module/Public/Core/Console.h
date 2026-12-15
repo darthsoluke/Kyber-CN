@@ -71,7 +71,7 @@ public:
 
     ConsoleStream stream()
     {
-        return ConsoleStream(rawArguments, " ");
+        return ConsoleStream(rawArguments ? rawArguments : "", " ");
     }
 };
 
@@ -122,6 +122,6 @@ public:
     Console();
 
     void EnqueueCommand(const char* cmd);
-    void UnregisterCommand(const char* name);
+    void UnregisterCommand(const char* name, const char* group, const fastdelegate::FastDelegate1<ConsoleContext&, void>& owner);
 };
 } // namespace Kyber

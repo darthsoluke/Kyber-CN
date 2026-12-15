@@ -2,6 +2,7 @@
 
 #include <Core/Program.h>
 #include <Core/LocalModeration.h>
+#include <Core/RoomControl.h>
 #include <Bridge/MinecraftRenderer.h>
 #include <Bridge/MinecraftBridgeRuntime.h>
 
@@ -448,6 +449,7 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
     }
     else if (name == "ServerLevelCompletedMessage")
     {
+        SetRoomReady(false);
         KYBER_LOG(Info, "[Server] Game ended, moving to next level");
 
         if (g_program->m_scriptManager != nullptr)
@@ -501,8 +503,11 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
     {
         ServerPlayerChatMessage* msg = (ServerPlayerChatMessage*)message;
 
-        std::string log = std::string(msg->m_sender->m_name) + ": " + msg->m_message;
-        g_program->GetAPI()->GetServerManagement()->SendConsoleMessage(log);
+        if (g_program->m_server->m_onlineMode && msg->m_sender && msg->m_sender->m_name && msg->m_message)
+        {
+            std::string log = std::string(msg->m_sender->m_name) + ": " + msg->m_message;
+            g_program->GetAPI()->GetServerManagement()->SendConsoleMessage(log);
+        }
     }
     else if (name == "ServerPeerInitializedMessage")
     {

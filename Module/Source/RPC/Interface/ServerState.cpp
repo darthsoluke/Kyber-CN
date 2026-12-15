@@ -5,6 +5,7 @@
 
 #include <Base/Log.h>
 #include <Core/Program.h>
+#include <Core/RoomControl.h>
 #include <Utilities/StringUtils.h>
 
 #include <grpcpp/support/status.h>
@@ -85,10 +86,14 @@ ServerUnaryReactor* ServerInterfaceService::LoadLevel(
     KYBER_LOG(Info, "[Server] Loading remotely requested level");
 
     const auto& setup = request->levelsetup();
-    g_program->m_server->LoadNextLevel(setup.map().c_str(), setup.mode().c_str());
-
     ServerUnaryReactor* reactor = context->DefaultReactor();
-    reactor->Finish(Status::OK);
+    const auto result = SubmitRoomCommand("Kyber.LoadLevel " + setup.map() + " " + setup.mode());
+    if (result == RoomResult::Invalid)
+        reactor->Finish(Status(grpc::StatusCode::INVALID_ARGUMENT, "Invalid map or mode"));
+    else if (result == RoomResult::NotReady)
+        reactor->Finish(Status(grpc::StatusCode::FAILED_PRECONDITION, "Room is not ready for commands"));
+    else
+        reactor->Finish(Status::OK);
     return reactor;
 }
 } // namespace Kyber
