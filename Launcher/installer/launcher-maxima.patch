@@ -1,3 +1,34 @@
+diff --git a/maxima-lib/src/core/auth/mod.rs b/maxima-lib/src/core/auth/mod.rs
+index b885280..4238c0a 100644
+--- a/maxima-lib/src/core/auth/mod.rs
++++ b/maxima-lib/src/core/auth/mod.rs
+@@ -30,7 +30,25 @@ pub async fn nucleus_auth_exchange<'a>(
+     let client = Client::builder()
+         .redirect(redirect::Policy::none())
+         .build()?;
+-    let res = client.get(url).send().await?.error_for_status()?;
++    let mut retries = 0;
++    let res = loop {
++        let request = client.get(&url).timeout(std::time::Duration::from_secs(15));
++        match request.send().await {
++            Ok(response) => break response.error_for_status().map_err(reqwest::Error::without_url)?,
++            Err(err) => {
++                let err = err.without_url();
++                let reason = format!("{err:?}").to_ascii_lowercase();
++                if retries >= 2 || !(err.is_connect() || err.is_timeout())
++                    || reason.contains("certificate") || reason.contains("unknownissuer")
++                {
++                    return Err(err.into());
++                }
++                retries += 1;
++                log::warn!("EA authentication connection interrupted; retry {retries}/2");
++                tokio::time::sleep(std::time::Duration::from_secs(retries)).await;
++            }
++        }
++    };
+ 
+     if !res.status().is_redirection() {
+         return Err(AuthError::InvalidRedirect(None));
 diff --git a/maxima-lib/src/lsx/request/license.rs b/maxima-lib/src/lsx/request/license.rs
 index 757bda9..f193aa0 100644
 --- a/maxima-lib/src/lsx/request/license.rs

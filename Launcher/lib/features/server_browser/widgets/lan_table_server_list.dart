@@ -1,7 +1,10 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
+import 'package:kyber_launcher/features/server_browser/dialogs/lan_direct_connect_dialog.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
+import 'package:kyber_launcher/shared/ui/buttons/button.dart';
 import 'package:collection/collection.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:flutter_fadein/flutter_fadein.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/features/kyber/models/maps.dart';
 import 'package:kyber_launcher/features/kyber/models/mode.dart';
@@ -10,7 +13,6 @@ import 'package:kyber_launcher/features/server_browser/models/server_list_state.
 import 'package:kyber_launcher/features/server_browser/providers/lan_server_list_cubit.dart';
 import 'package:kyber_launcher/features/server_browser/widgets/server_list/entry.dart';
 import 'package:kyber_launcher/features/server_browser/widgets/server_list/server_list_header.dart';
-import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 class LanTableServerList extends StatefulWidget {
@@ -29,26 +31,47 @@ class _LanTableServerListState extends State<LanTableServerList> {
       children: [
         const ServerListHeader(),
         Expanded(
-          child: FadeIn(
-            curve: Curves.easeOut,
-            duration: const Duration(milliseconds: 100),
+          child: RepaintBoundary(
             child: BlocBuilder<LanServerListCubit, ServerListState>(
               builder: (context, state) {
-                state as ServerListLoaded;
+                if (state is! ServerListLoaded) return const SizedBox.shrink();
                 final servers = state.servers;
 
                 if (servers.isEmpty) {
                   return Center(
-                    child: Text(
-                      'No direct servers found',
-                      style: FluentTheme.of(context).typography.subtitle
-                          ?.copyWith(fontFamily: FontFamily.battlefrontUI),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: KyberEntrance(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              FluentIcons.wifi,
+                              size: 29,
+                              color: Color(0xff91a3ac),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              context.l10n.text('motion.empty'),
+                              style: FluentTheme.of(
+                                context,
+                              ).typography.subtitle,
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 16),
+                            KyberButton.highlight(
+                              text: context.l10n.text('motion.invite'),
+                              onPressed: () => openDirectConnect(context),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   );
                 }
 
-                return FadeIn(
-                  duration: const Duration(milliseconds: 150),
+                return KyberEntrance(
+                  offset: const Offset(0, 7),
                   child: SuperListView.builder(
                     itemBuilder: (context, index) {
                       if (index == 0) {

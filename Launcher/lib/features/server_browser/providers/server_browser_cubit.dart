@@ -1,12 +1,17 @@
 import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:file_selector/file_selector.dart' show getDirectoryPath;
+import 'package:kyber_launcher/features/server_browser/dialogs/mod_source_dialog.dart';
+import 'package:kyber_launcher/features/server_browser/services/mod_package_service.dart';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:collection/collection.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:grpc/grpc.dart' hide Server;
+import 'package:go_router/go_router.dart';
 import 'package:kyber/gen/Proto/mod_bridge.pb.dart' as mb;
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
@@ -16,7 +21,6 @@ import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/features/download_manager/models/download_link_type.dart'
     as dl;
 import 'package:kyber_launcher/features/download_manager/models/download_request.dart';
-import 'package:kyber_launcher/features/download_manager/repositories/download_repository.dart';
 import 'package:kyber_launcher/features/download_manager/services/download_orchestrator.dart';
 import 'package:kyber_launcher/features/download_manager/services/mod_bridge_service.dart';
 import 'package:kyber_launcher/features/kyber/helper/kyber_server_helper.dart';
@@ -30,7 +34,6 @@ import 'package:kyber_launcher/features/server_browser/helpers/lan_server_helper
 import 'package:kyber_launcher/features/server_browser/models/direct_mod_sync_manifest.dart';
 import 'package:kyber_launcher/features/server_browser/models/lan_server_metadata.dart';
 import 'package:kyber_launcher/features/server_browser/models/server_filter.dart';
-import 'package:kyber_launcher/features/server_browser/providers/server_list_cubit.dart';
 import 'package:kyber_launcher/features/server_browser/services/direct_mod_sync_service.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
@@ -43,8 +46,6 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
 
   static final _logger = Logger('server_browser');
 
-  Timer? _downloadChecker;
-  bool _running = false;
   int _joinOperation = 0;
 
   @override
@@ -54,11 +55,46 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
   }
 
   void selectServer(Object? server) {
-    if (!identical(state.selectedServer, server)) {
-      _invalidateJoinOperation();
-    }
-    emit(state.copyWith(selectedServer: server, joiningServer: null));
+    if (identical(state.selectedServer, server)) return;
+    _invalidateJoinOperation();
+    emit(ServerBrowserState(selectedServer: server));
   }
+
+  // A refresh is not a user selection. Keep the pinned target during a join,
+  // including direct invitations which may never appear in a LAN broadcast.
+  void refreshSelection(Object? snapshot) {
+    final active = state.joiningServer;
+    if (active == null) {
+      selectServer(snapshot);
+      return;
+    }
+    if (snapshot == null) return;
+    final target = snapshot is ServerGroup
+        ? snapshot.servers.firstWhereOrNull((s) => s.id == active.id)
+        : snapshot as Server;
+    if (target != null && _sameJoinTarget(active, target)) return;
+    selectServer(snapshot);
+  }
+
+  static bool _sameJoinTarget(Server a, Server b) =>
+      a.id == b.id &&
+      a.ip == b.ip &&
+      a.port == b.port &&
+      a.requiresPassword == b.requiresPassword &&
+      LanServerHelper.isJoinable(a) == LanServerHelper.isJoinable(b) &&
+      LanServerHelper.hasApiBackedJoin(a) ==
+          LanServerHelper.hasApiBackedJoin(b) &&
+      a.meta[LanServerMetadata.modMirrorKey] ==
+          b.meta[LanServerMetadata.modMirrorKey] &&
+      a.meta[LanServerMetadata.modPackageKey] ==
+          b.meta[LanServerMetadata.modPackageKey] &&
+      a.meta[LanServerMetadata.modSyncEnabledKey] ==
+          b.meta[LanServerMetadata.modSyncEnabledKey] &&
+      a.meta[LanServerMetadata.modSyncManifestUrlKey] ==
+          b.meta[LanServerMetadata.modSyncManifestUrlKey] &&
+      a.meta[LanServerMetadata.modSyncManifestSha256Key] ==
+          b.meta[LanServerMetadata.modSyncManifestSha256Key] &&
+      const ListEquality<ServerMod>().equals(a.mods, b.mods);
 
   void clearServer() {
     _invalidateJoinOperation();
@@ -67,10 +103,10 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
 
   void joinServer({bool enabledDownload = true}) {
     final selectedServer = state.selectedServer;
-    if (selectedServer == null) {
+    if (selectedServer == null || state.joiningServer != null) {
       return;
     }
-    final operation = _beginJoinOperation();
+    final operation = ++_joinOperation;
     _logger.info(
       'LAN_STAGE[browser.join.requested] '
       'operation=$operation '
@@ -81,11 +117,12 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
     if (serverInfo == null) {
       return;
     }
+    emit(state.copyWith(joiningServer: serverInfo));
     final requiresAsyncModSyncCheck =
-        serverInfo.meta[LanServerMetadata.modSyncEnabledKey] == '1';
+        serverInfo.meta[LanServerMetadata.modSyncEnabledKey] == '1' ||
+        serverInfo.meta[LanServerMetadata.modPackageKey] == '1';
 
     if (requiresAsyncModSyncCheck) {
-      emit(state.copyWith(joiningServer: serverInfo));
       unawaited(
         _startDownloads(
           selectedServer: selectedServer,
@@ -106,7 +143,6 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
       );
     } else if (enabledDownload) {
       _logger.info('LAN_STAGE[browser.join.downloads.required]');
-      emit(state.copyWith(joiningServer: serverInfo));
       unawaited(
         _startDownloads(
           selectedServer: selectedServer,
@@ -149,16 +185,21 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
         : targetServer as Server;
   }
 
-  int _beginJoinOperation() {
-    _downloadChecker?.cancel();
-    _downloadChecker = null;
-    return ++_joinOperation;
+  void cancelJoin() {
+    if (state.progress == null) return;
+    _invalidateJoinOperation();
+    emit(state.copyWith(joiningServer: null));
+  }
+
+  void _progress(int operation, String stage, [int done = 0, int total = 0]) {
+    if (isClosed || _joinOperation != operation || state.joiningServer == null)
+      return;
+    final value = (stage: stage, done: done, total: total);
+    if (state.progress != value) emit(state.copyWith(progress: value));
   }
 
   void _invalidateJoinOperation() {
     _joinOperation++;
-    _downloadChecker?.cancel();
-    _downloadChecker = null;
   }
 
   bool _isCurrentJoinOperation(int operation, Object selectedServer) {
@@ -182,7 +223,6 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
       return;
     }
     try {
-      final dialogCompleted = Completer<JoinDialogResult?>();
       final server = selectedServer;
       final initialServerData = (server is ServerGroup)
           ? server.getPreferredServer()
@@ -198,72 +238,18 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
         'requiresPassword=${initialServerData.requiresPassword}',
       );
 
-      unawaited(
-        showKyberDialog<JoinDialogResult?>(
-          context: navigatorKey.currentContext!,
-          builder: (context) => CosmeticModsDialog(
-            server: server,
-          ),
-        ).then(dialogCompleted.complete),
-      );
-
       if (!initialIsLan || initialApiBacked) {
-        _logger.info(
-          'LAN_STAGE[browser.join.api_preflight.start] '
-          'id=${initialServerData.id} isLan=$initialIsLan',
+        _progress(operation, 'motion.probe');
+        await sl.get<KyberGRPCService>().serverBrowserClient.getServer(
+          ServerRequest(id: initialServerData.id),
         );
-        await sl
-            .get<KyberGRPCService>()
-            .serverBrowserClient
-            .getServer(ServerRequest(id: initialServerData.id))
-            .then((_) => null)
-            .onError((e, s) {
-              _logger.warning(
-                'LAN_STAGE[browser.join.api_preflight.error] '
-                'id=${initialServerData.id} error=$e',
-              );
-              if (dialogCompleted.isCompleted) {
-                return;
-              }
-
-              if (e is GrpcError && e.code == StatusCode.notFound) {
-                unawaited(
-                  BlocProvider.of<ServerListCubit>(
-                    navigatorKey.currentContext!,
-                  ).loadServers(),
-                );
-                Navigator.pop(navigatorKey.currentContext!);
-                NotificationService.showNotification(
-                  message: Localization.current.text('failure.gone'),
-                  severity: InfoBarSeverity.error,
-                );
-              } else {
-                Navigator.pop(navigatorKey.currentContext!);
-                NotificationService.showNotification(
-                  title: Localization.current.text(
-                    'serverBrowser.directConnectFailed',
-                  ),
-                  message: FailureArea.join.describe(e),
-                  severity: InfoBarSeverity.error,
-                );
-              }
-            });
-      } else {
-        _logger.info(
-          'LAN_STAGE[browser.join.api_preflight.skip] '
-          'id=${initialServerData.id} reason=lan_direct',
-        );
+        if (!_isCurrentJoinOperation(operation, selectedServer)) return;
       }
-
-      if (!_isCurrentJoinOperation(operation, selectedServer)) {
-        _logger.info(
-          'LAN_STAGE[browser.join.cancelled] operation=$operation '
-          'stage=api_preflight',
-        );
-        return;
-      }
-
-      final result = await dialogCompleted.future;
+      emit(state.copyWith(progress: null));
+      final result = await showKyberDialog<JoinDialogResult?>(
+        context: navigatorKey.currentContext!,
+        builder: (_) => CosmeticModsDialog(server: server),
+      );
 
       if (!_isCurrentJoinOperation(operation, selectedServer)) {
         _logger.info(
@@ -293,45 +279,31 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
             );
       if (modSyncManifest != null) {
         final syncService = DirectModSyncService();
-        for (final mod in targetServer.mods) {
-          final valid = await syncService.isInstalled(
-            mod,
-            modSyncManifest,
-            forceRehash: true,
-          );
-          if (!valid) {
-            throw DirectModSyncException(
-              'A verified Mod changed before BFII startup: '
-              '${mod.name} ${mod.version}. Download it again.',
-            );
+        final entries = modSyncManifest.entries;
+        _progress(operation, 'motion.verify', 0, entries.length);
+        for (final entry in entries) {
+          if (!_isCurrentJoinOperation(operation, selectedServer)) return;
+          if (!await syncService.hasFile(entry, forceRehash: true)) {
+            throw const DirectModSyncException('Mod file hash mismatch');
           }
+          _progress(operation, 'motion.verify', entry.id + 1, entries.length);
         }
-        if (!_isCurrentJoinOperation(operation, selectedServer)) {
-          return;
-        }
+        if (!_isCurrentJoinOperation(operation, selectedServer)) return;
+        emit(state.copyWith(progress: null));
       }
       _logger.info(
         'LAN_STAGE[browser.join.dispatch] '
         'id=${targetServer.id} ip=${targetServer.ip} '
         'port=${targetServer.port}',
       );
-      final dispatched = await KyberServerHelper.joinServer(
+      await KyberServerHelper.joinServer(
         targetServer,
         selectedCollection: result.collection,
         modSyncManifest: modSyncManifest,
         spectator: result.spectator,
         password: result.password,
       );
-      if (!dispatched) {
-        if (_isCurrentJoinOperation(operation, selectedServer)) {
-          emit(ServerBrowserState(selectedServer: server));
-        }
-        return;
-      }
-
-      if (_isCurrentJoinOperation(operation, selectedServer)) {
-        emit(ServerBrowserState(selectedServer: server));
-      }
+      _finishJoinOperation(operation);
     } on Object catch (e, s) {
       _logger.severe('LAN_STAGE[browser.join.error]', e, s);
       if (!_isCurrentJoinOperation(operation, selectedServer)) {
@@ -376,31 +348,39 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
 
   Future<bool> _handleDownload(
     mb.Mod mod, {
+    required int operation,
     required String serverId,
     required ServerMod serverMod,
     DirectModSyncEntry? hostedEntry,
   }) async {
     try {
-      final downloadUrl = mod.link.contains('https://www.nexusmods')
+      final downloadUrl =
+          hostedEntry == null && mod.link.contains('https://www.nexusmods')
           ? '${mod.link}&file_id=${mod.fileId}'
           : mod.link;
       final filename = mod.link.split('/').last.split('?').first;
 
-      if (downloadUrl.startsWith('https://www.nexusmods')) {
+      if (hostedEntry == null &&
+          downloadUrl.startsWith('https://www.nexusmods')) {
         final result = await _nexusLogin();
         if (!result) {
           throw MissingNexusAuthException();
         }
       }
 
-      const repository = DownloadRepository();
-      final tasks = await repository.getActiveTasks();
+      if (isClosed || operation != _joinOperation) return false;
+      final tasks = await sl.get<DownloadOrchestrator>().activeDownloads();
+      if (isClosed || operation != _joinOperation) return false;
       final existingTask = tasks.firstWhereOrNull(
         (record) => hostedEntry != null
             ? _serverHostedTaskMatches(record.task, hostedEntry)
             : record.task.displayName == mod.name,
       );
       if (existingTask != null) {
+        if (hostedEntry != null &&
+            existingTask.task.url != hostedEntry.downloadUrl) {
+          throw const DirectModSyncException('Mod transfer conflict');
+        }
         if (existingTask.status == TaskStatus.paused) {
           final resumed = await sl.get<DownloadOrchestrator>().resumeDownload(
             existingTask.taskId,
@@ -448,6 +428,8 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
       );
 
       return sl.get<DownloadOrchestrator>().enqueueDownload(request);
+    } on DirectModSyncException {
+      rethrow;
     } on MissingNexusAuthException {
       rethrow;
     } on Object catch (e, s) {
@@ -455,7 +437,7 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
         'server_browser',
       ).severe('Error finding download for ${mod.name}', e, s);
       NotificationService.showNotification(
-        message: 'Error finding download for ${mod.name}',
+        message: FailureArea.download.describe(e),
       );
       return false;
     }
@@ -514,26 +496,107 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
 
     final serverInfo = _concreteServer(selectedServer)!;
 
+    _progress(operation, 'motion.manifest');
+    void report(int done, int total) =>
+        _progress(operation, 'motion.scan', done, total);
     final modSyncService = DirectModSyncService();
-    late final DirectModSyncManifest? modSyncManifest;
-    try {
-      modSyncManifest = await modSyncService.fetchManifest(serverInfo);
-    } on DirectModSyncException catch (e) {
-      if (!_isCurrentJoinOperation(operation, selectedServer)) {
-        return;
+    bool active() => _isCurrentJoinOperation(operation, selectedServer);
+    await sl.isReady<ModService>();
+    if (!active()) return;
+    late final packages = ModPackageService(
+      modSyncService,
+      ModService.getBasePathAsDir(),
+    );
+    final viaInvite = serverInfo.meta[LanServerMetadata.modPackageKey] == '1';
+    DirectModSyncManifest? modSyncManifest;
+    var localPackage = false;
+    if (viaInvite) {
+      final source = serverInfo.meta[LanServerMetadata.modMirrorKey];
+      final cached = await packages.cached(serverInfo);
+      if (cached != null) {
+        await packages.reuseLocal(cached, active: active, progress: report);
+        if (!active()) return;
+        var complete = true;
+        for (final mod in serverInfo.mods) {
+          if (!await modSyncService.isInstalled(mod, cached)) {
+            complete = false;
+            break;
+          }
+        }
+        if (complete) {
+          modSyncManifest = cached;
+          localPackage = true;
+        }
       }
-      NotificationService.error(
-        title: Localization.current.text('serverBrowser.modSyncFailed'),
-        message: FailureArea.modSync.describe(e),
-      );
-      _finishJoinOperation(operation);
-      return;
+      if (!active()) return;
+      if (modSyncManifest == null &&
+          (cached != null ||
+              source != null ||
+              !hasAllRequiredMods(selectedServer: selectedServer))) {
+        final mirror = source == null ? null : Uri.parse(source);
+        emit(state.copyWith(progress: null));
+        final choice = await showKyberDialog<ModSource>(
+          context: navigatorKey.currentContext!,
+          builder: (_) =>
+              ModSourceDialog(mirror: mirror, allowDownload: allowDownloads),
+        );
+        if (!active()) return;
+        if (choice == null) {
+          _finishJoinOperation(operation);
+          return;
+        }
+        if (choice == ModSource.folder) {
+          final path = await getDirectoryPath();
+          if (!active()) return;
+          if (path == null) {
+            _finishJoinOperation(operation);
+            return;
+          }
+          localPackage = true;
+          modSyncManifest = await showKyberDialog<DirectModSyncManifest>(
+            context: navigatorKey.currentContext!,
+            barrierDismissible: false,
+            dismissWithEsc: false,
+            builder: (_) => ModImportDialog(
+              packages: packages,
+              server: serverInfo,
+              folder: Directory(path),
+              active: active,
+            ),
+          );
+          if (modSyncManifest == null) {
+            _finishJoinOperation(operation);
+            return;
+          }
+        } else if (choice == ModSource.mirror) {
+          _progress(operation, 'motion.manifest');
+          modSyncManifest = await modSyncService.fetchManifest(
+            serverInfo,
+            approvedMirror: mirror!,
+          );
+          if (!active()) return;
+          if (modSyncManifest == null)
+            throw const DirectModSyncException('Missing external manifest');
+          await packages.remember(serverInfo);
+          await packages.reuseLocal(
+            modSyncManifest,
+            active: active,
+            progress: report,
+          );
+        }
+      }
+    } else {
+      modSyncManifest = await modSyncService.fetchManifest(serverInfo);
+      if (modSyncManifest != null && active()) {
+        await packages.remember(serverInfo);
+        await packages.reuseLocal(
+          modSyncManifest,
+          active: active,
+          progress: report,
+        );
+      }
     }
-
-    if (!_isCurrentJoinOperation(operation, selectedServer)) {
-      return;
-    }
-
+    if (!active()) return;
     final missingServerMods = <ServerMod>[];
     for (final mod in serverInfo.mods) {
       final installed = await modSyncService.isInstalled(mod, modSyncManifest);
@@ -547,7 +610,6 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
 
     if (missingServerMods.isEmpty) {
       _logger.info('MOD_SYNC[client.ready] server=${serverInfo.id}');
-      _finishJoinOperation(operation);
       await _joinServer(
         selectedServer: selectedServer,
         operation: operation,
@@ -556,6 +618,8 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
       return;
     }
 
+    if (localPackage)
+      throw const DirectModSyncException('Missing package file');
     if (!allowDownloads) {
       NotificationService.error(
         title: Localization.current.text('serverBrowser.missingMods'),
@@ -568,11 +632,19 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
       return;
     }
 
+    _progress(operation, 'motion.queue');
+    await sl.isReady<DownloadOrchestrator>();
+    if (!_isCurrentJoinOperation(operation, selectedServer)) return;
     if (modSyncManifest != null) {
       var queuedFiles = 0;
       for (final serverMod in missingServerMods) {
         final entries = modSyncManifest.entriesFor(serverMod);
         for (final entry in entries) {
+          final installed = await modSyncService.hasFile(entry);
+          if (!_isCurrentJoinOperation(operation, selectedServer)) return;
+          if (installed) continue;
+          if (entry.downloadUrl.isEmpty)
+            throw const DirectModSyncException('Missing package file');
           final queued = await _handleDownload(
             mb.Mod(
               name: entry.fileRole == DirectModSyncFileRole.root
@@ -581,6 +653,7 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
               link: entry.downloadUrl,
               id: serverInfo.mods.indexOf(serverMod).toString(),
             ),
+            operation: operation,
             serverId: serverInfo.id,
             serverMod: serverMod,
             hostedEntry: entry,
@@ -611,7 +684,7 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
           params: {'count': queuedFiles, 'server': serverInfo.name},
         ),
       );
-      _startDownloadChecker(
+      await _waitForDownloads(
         selectedServer: selectedServer,
         operation: operation,
         serverInfo: serverInfo,
@@ -702,6 +775,7 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
       try {
         final queued = await _handleDownload(
           mod,
+          operation: operation,
           serverId: serverInfo.id,
           serverMod: serverMod,
         );
@@ -729,7 +803,7 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
       return;
     }
 
-    _startDownloadChecker(
+    await _waitForDownloads(
       selectedServer: selectedServer,
       operation: operation,
       serverInfo: serverInfo,
@@ -739,144 +813,94 @@ class ServerBrowserCubit extends Cubit<ServerBrowserState> {
     );
   }
 
-  void _startDownloadChecker({
+  Future<void> _waitForDownloads({
     required Object selectedServer,
     required int operation,
     required Server serverInfo,
     required DirectModSyncService modSyncService,
     required DirectModSyncManifest? manifest,
     required Set<String> requiredUrls,
-  }) {
-    _downloadChecker?.cancel();
-    _downloadChecker = Timer.periodic(const Duration(seconds: 1), (
-      timer,
-    ) async {
-      if (!_isCurrentJoinOperation(operation, selectedServer)) {
-        timer.cancel();
-        if (identical(_downloadChecker, timer)) {
-          _downloadChecker = null;
-        }
-        return;
-      }
-      if (_running) {
-        return;
-      }
-
-      _running = true;
-      try {
-        const repository = DownloadRepository();
-        final activeTasks = await repository.getActiveTasks();
-        if (!_isCurrentJoinOperation(operation, selectedServer)) {
-          timer.cancel();
-          return;
-        }
-        final requiredTasks = activeTasks.where(
-          (record) =>
-              record.task.priority == 1 &&
-              (_taskBelongsToServer(record, serverInfo.id) ||
-                  requiredUrls.contains(record.task.url)),
-        );
-        if (requiredTasks.any(
-          (record) => record.status == TaskStatus.paused,
-        )) {
-          timer.cancel();
-          _downloadChecker = null;
-          _finishJoinOperation(operation);
-          NotificationService.error(
-            title: Localization.current.text(
-              'serverBrowser.requiredDownloadPaused',
-            ),
-            message: Localization.current.text(
-              'serverBrowser.requiredDownloadPausedMessage',
-            ),
-          );
-          return;
-        }
-        if (requiredTasks.isNotEmpty) {
-          return;
-        }
-
-        await sl.get<ModService>().refresh();
-        if (!_isCurrentJoinOperation(operation, selectedServer)) {
-          timer.cancel();
-          return;
-        }
-        var ready = true;
-        for (final mod in serverInfo.mods) {
-          final installed = manifest == null
-              ? ModHelper.isInstalled(mod.name, mod.version)
-              : await modSyncService.isInstalled(
-                  mod,
-                  manifest,
-                  forceRehash: true,
-                );
-          if (!installed) {
-            ready = false;
-            break;
-          }
-        }
-
-        if (!ready) {
-          _logger.warning(
-            'MOD_SYNC[client.downloads.finished_incomplete] '
-            'server=${serverInfo.id}',
-          );
-          timer.cancel();
-          _downloadChecker = null;
-          _finishJoinOperation(operation);
-          NotificationService.error(
-            title: Localization.current.text(
-              'serverBrowser.requiredModsIncomplete',
-            ),
-            message: Localization.current.text(
-              'serverBrowser.requiredModsIncompleteMessage',
-            ),
-          );
-          return;
-        }
-
-        timer.cancel();
-        _downloadChecker = null;
-        NotificationService.showNotification(
+  }) async {
+    final downloads = sl.get<DownloadOrchestrator>();
+    while (_isCurrentJoinOperation(operation, selectedServer)) {
+      final tasks = await downloads.activeDownloads();
+      if (!_isCurrentJoinOperation(operation, selectedServer)) return;
+      final required = tasks.where(
+        (record) =>
+            _taskBelongsToServer(record, serverInfo.id) ||
+            requiredUrls.contains(record.task.url) ||
+            (manifest != null && _belongsToManifest(record.task, manifest)),
+      );
+      if (required.any((task) => task.status == TaskStatus.paused)) {
+        _finishJoinOperation(operation);
+        NotificationService.error(
+          title: Localization.current.text(
+            'serverBrowser.requiredDownloadPaused',
+          ),
           message: Localization.current.text(
-            'serverBrowser.allModsVerified',
-            params: {'server': serverInfo.name},
+            'serverBrowser.requiredDownloadPausedMessage',
           ),
         );
-
-        if (router.routeInformationProvider.value.uri.toString() != '/home') {
-          await router.pushReplacement('/home');
-        }
-        if (!_isCurrentJoinOperation(operation, selectedServer)) {
-          return;
-        }
-        _finishJoinOperation(operation);
-        await _joinServer(
-          selectedServer: selectedServer,
-          operation: operation,
-          modSyncManifest: manifest,
-        );
-      } on Object catch (error, stackTrace) {
-        _logger.severe(
-          'MOD_SYNC[client.download_checker.failed]',
-          error,
-          stackTrace,
-        );
-        timer.cancel();
-        _downloadChecker = null;
-        if (_isCurrentJoinOperation(operation, selectedServer)) {
-          _finishJoinOperation(operation);
-          NotificationService.error(
-            title: Localization.current.text(
-              'serverBrowser.modVerificationFailed',
-            ),
-            message: FailureArea.modSync.describe(error),
-          );
-        }
-      } finally {
-        _running = false;
+        return;
       }
-    });
+      if (required.isEmpty) break;
+      _progress(operation, 'motion.remaining', required.length);
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+    if (!_isCurrentJoinOperation(operation, selectedServer)) return;
+
+    _progress(operation, 'motion.manifest');
+    if (manifest == null) await sl.get<ModService>().refresh();
+    for (final mod in serverInfo.mods) {
+      final ready = await modSyncService.isInstalled(
+        mod,
+        manifest,
+      );
+      if (!_isCurrentJoinOperation(operation, selectedServer)) return;
+      if (!ready) {
+        _finishJoinOperation(operation);
+        NotificationService.error(
+          title: Localization.current.text(
+            'serverBrowser.requiredModsIncomplete',
+          ),
+          message: Localization.current.text(
+            'serverBrowser.requiredModsIncompleteMessage',
+          ),
+        );
+        return;
+      }
+    }
+    await returnToLobby(router);
+    if (!_isCurrentJoinOperation(operation, selectedServer)) return;
+    await _joinServer(
+      selectedServer: selectedServer,
+      operation: operation,
+      modSyncManifest: manifest,
+    );
+  }
+
+  @visibleForTesting
+  static Future<void> returnToLobby(GoRouter navigation) async {
+    if (navigation.routerDelegate.currentConfiguration.last.matchedLocation ==
+        '/home')
+      return;
+    navigation.go('/home');
+    await WidgetsBinding.instance.endOfFrame;
+  }
+
+  bool _belongsToManifest(Task task, DirectModSyncManifest manifest) {
+    try {
+      final data = jsonDecode(task.metaData);
+      return data is Map &&
+          data['source'] == 'serverHosted' &&
+          manifest.entries.any(
+            (entry) =>
+                data['sha256'] == entry.sha256 &&
+                data['relativePath'] == entry.relativePath,
+          );
+    } on FormatException {
+      return false;
+    }
   }
 
   bool _taskBelongsToServer(TaskRecord record, String serverId) {

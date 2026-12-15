@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'dart:async';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -45,6 +46,70 @@ class _ServerModerationState extends State<ServerModeration> {
           return const Placeholder();
         }
 
+        if (state.localControl && widget.selectedPage == 1) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(15),
+                child: Text(l10n.text('moderation.rolesHelp')),
+              ),
+              const ContainerSeparator(),
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Text(l10n.text('moderation.moderators')),
+                          ),
+                          Expanded(
+                            child: SuperListView(
+                              children: [
+                                for (final player in state.players)
+                                  NormalButton(
+                                    iconData: player.localModerator
+                                        ? mt.Icons.check_circle
+                                        : mt.Icons.circle_outlined,
+                                    label: KyberTooltip(
+                                      message: player.name,
+                                      child: Text(
+                                        player.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    onPressed: () => context
+                                        .read<ModerationCubit>()
+                                        .toggleSessionModerator(player),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const ContainerSeparatorH(),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Text(l10n.text('moderation.bannedPlayers')),
+                          ),
+                          const Expanded(child: _LocalBlacklistContainer()),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+
         if (widget.selectedPage == 1) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -61,18 +126,14 @@ class _ServerModerationState extends State<ServerModeration> {
                   ExpandedHeaderSection(
                     children: [
                       Text(
-                        state.localControl
-                            ? 'LOCAL CONTROL'
-                            : l10n.text('moderation.moderators'),
+                        l10n.text('moderation.moderators'),
                       ),
                     ],
                   ),
                   ExpandedHeaderSection(
                     children: [
                       Text(
-                        state.localControl
-                            ? 'LOCAL BLACKLIST'
-                            : l10n.text('moderation.bannedPlayers'),
+                        l10n.text('moderation.bannedPlayers'),
                       ),
                     ],
                   ),
@@ -176,107 +237,31 @@ class _ServerModerationState extends State<ServerModeration> {
                             child: Column(
                               spacing: 15,
                               children: [
-                                if (state.localControl) ...[
-                                  NormalButton(
-                                    label: const Text('REFRESH STATE'),
-                                    onPressed: () {
-                                      unawaited(
-                                        context
-                                            .read<ModerationCubit>()
-                                            .refreshLocalState(),
-                                      );
-                                    },
+                                NormalButton(
+                                  label: Text(
+                                    l10n.text('moderation.exportBans'),
                                   ),
-                                  NormalButton(
-                                    label: const Text('CLEAR BLACKLIST'),
-                                    onPressed: () {
-                                      unawaited(
-                                        context
-                                            .read<ModerationCubit>()
-                                            .clearLocalBlacklist(),
-                                      );
-                                    },
+                                  onPressed: NotificationService.notImplemented,
+                                ),
+                                NormalButton(
+                                  label: Text(
+                                    l10n.text('moderation.importBans'),
                                   ),
-                                  NormalButton(
-                                    label: Text(
-                                      l10n.text('moderation.kickAll'),
-                                    ),
-                                    onPressed: () async {
-                                      final reason =
-                                          await showKyberDialog<String?>(
-                                            context: context,
-                                            builder: (_) =>
-                                                const ModerationInputDialog(
-                                                  title: 'Kick All',
-                                                  prompt:
-                                                      'Reason sent to every '
-                                                      'player:',
-                                                ),
-                                          );
-                                      if (reason == null || !context.mounted) {
-                                        return;
-                                      }
-
-                                      await context
-                                          .read<ModerationCubit>()
-                                          .kickAllPlayers(reason: reason);
-                                    },
+                                  onPressed: NotificationService.notImplemented,
+                                ),
+                                NormalButton(
+                                  label: Text(
+                                    l10n.text('moderation.kickAll'),
                                   ),
-                                  NormalButton(
-                                    label: Text(
-                                      l10n.text('moderation.banAll'),
-                                      textAlign: TextAlign.center,
-                                    ),
-                                    onPressed: () async {
-                                      final reason =
-                                          await showKyberDialog<String?>(
-                                            context: context,
-                                            builder: (_) =>
-                                                const ModerationInputDialog(
-                                                  title: 'Ban All',
-                                                  prompt: 'Blacklist reason:',
-                                                ),
-                                          );
-                                      if (reason == null || !context.mounted) {
-                                        return;
-                                      }
-
-                                      await context
-                                          .read<ModerationCubit>()
-                                          .banAllPlayers(reason: reason);
-                                    },
+                                  onPressed: NotificationService.notImplemented,
+                                ),
+                                NormalButton(
+                                  label: Text(
+                                    l10n.text('moderation.banAll'),
+                                    textAlign: TextAlign.center,
                                   ),
-                                ] else ...[
-                                  NormalButton(
-                                    label: Text(
-                                      l10n.text('moderation.exportBans'),
-                                    ),
-                                    onPressed:
-                                        NotificationService.notImplemented,
-                                  ),
-                                  NormalButton(
-                                    label: Text(
-                                      l10n.text('moderation.importBans'),
-                                    ),
-                                    onPressed:
-                                        NotificationService.notImplemented,
-                                  ),
-                                  NormalButton(
-                                    label: Text(
-                                      l10n.text('moderation.kickAll'),
-                                    ),
-                                    onPressed:
-                                        NotificationService.notImplemented,
-                                  ),
-                                  NormalButton(
-                                    label: Text(
-                                      l10n.text('moderation.banAll'),
-                                      textAlign: TextAlign.center,
-                                    ),
-                                    onPressed:
-                                        NotificationService.notImplemented,
-                                  ),
-                                ],
+                                  onPressed: NotificationService.notImplemented,
+                                ),
                               ],
                             ),
                           ),
@@ -284,17 +269,9 @@ class _ServerModerationState extends State<ServerModeration> {
                       ),
                     ),
                     const ContainerSeparatorH(),
-                    Expanded(
-                      child: state.localControl
-                          ? const _LocalControlInfo()
-                          : const _ModeratorContainer(),
-                    ),
+                    const Expanded(child: _ModeratorContainer()),
                     const ContainerSeparatorH(),
-                    Expanded(
-                      child: state.localControl
-                          ? const _LocalBlacklistContainer()
-                          : const _PunishmentContainer(),
-                    ),
+                    const Expanded(child: _PunishmentContainer()),
                   ],
                 ),
               ),
@@ -311,10 +288,26 @@ class _ServerModerationState extends State<ServerModeration> {
                   children: [Text(l10n.text('moderation.eventLog'))],
                 ),
                 ExpandedHeaderSection(
-                  children: [Text(l10n.text('moderation.lightSide'))],
+                  children: [
+                    Flexible(
+                      child: Text(
+                        "${l10n.text('moderation.lightSide')}  ${state.players.where((p) => p.teamId == 1).length}",
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
                 ExpandedHeaderSection(
-                  children: [Text(l10n.text('moderation.darkSide'))],
+                  children: [
+                    Flexible(
+                      child: Text(
+                        "${l10n.text('moderation.darkSide')}  ${state.players.where((p) => p.teamId == 2).length}",
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -373,6 +366,13 @@ class _ConsoleState extends State<_Console> {
   final FocusNode focusNode = FocusNode();
 
   @override
+  void dispose() {
+    controller.dispose();
+    focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Column(
       children: [
@@ -404,59 +404,62 @@ class _ConsoleState extends State<_Console> {
         ),
         Container(
           padding: const EdgeInsets.all(15),
-          child: mt.TextFormField(
-            controller: controller,
-            style: const TextStyle(
-              color: kWhiteColor,
-              fontFamily: FontFamily.battlefrontUI,
-              height: 1.5,
-            ),
-            maxLines: 4,
-            minLines: 1,
-            decoration: const mt.InputDecoration(
-              hintText: '/COMMAND OR SEND MESSAGE',
-              hintStyle: TextStyle(
-                fontSize: 14,
-                height: 1,
+          child: mt.Material(
+            type: mt.MaterialType.transparency,
+            child: mt.TextFormField(
+              controller: controller,
+              style: const TextStyle(
                 color: kWhiteColor,
                 fontFamily: FontFamily.battlefrontUI,
+                height: 1.5,
               ),
-              isDense: true,
-              enabledBorder: mt.OutlineInputBorder(
-                borderSide: BorderSide(color: kGrayColor, width: 2),
-                borderRadius: BorderRadius.all(
-                  Radius.circular(kDefaultInnerBorderRadius),
+              maxLines: 4,
+              minLines: 1,
+              decoration: mt.InputDecoration(
+                hintText: context.l10n.text('moderation.message'),
+                hintStyle: const TextStyle(
+                  fontSize: 14,
+                  height: 1,
+                  color: kWhiteColor,
+                  fontFamily: FontFamily.battlefrontUI,
+                ),
+                isDense: true,
+                enabledBorder: mt.OutlineInputBorder(
+                  borderSide: BorderSide(color: kGrayColor, width: 2),
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(kDefaultInnerBorderRadius),
+                  ),
+                ),
+                focusedBorder: mt.OutlineInputBorder(
+                  borderSide: BorderSide(color: kWhiteColor, width: 2),
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(kDefaultInnerBorderRadius),
+                  ),
                 ),
               ),
-              focusedBorder: mt.OutlineInputBorder(
-                borderSide: BorderSide(color: kWhiteColor, width: 2),
-                borderRadius: BorderRadius.all(
-                  Radius.circular(kDefaultInnerBorderRadius),
-                ),
-              ),
-            ),
-            focusNode: focusNode,
-            textInputAction: TextInputAction.send,
-            buildCounter:
-                (
-                  context, {
-                  required currentLength,
-                  required isFocused,
-                  required maxLength,
-                }) => null,
-            maxLength: controller.text.startsWith('/') ? null : 127,
-            onChanged: (value) {
-              setState(() {});
-            },
-            onFieldSubmitted: (value) {
-              if (value.isEmpty) {
-                return;
-              }
+              focusNode: focusNode,
+              textInputAction: TextInputAction.send,
+              buildCounter:
+                  (
+                    context, {
+                    required currentLength,
+                    required isFocused,
+                    required maxLength,
+                  }) => null,
+              maxLength: controller.text.startsWith('/') ? null : 127,
+              onChanged: (value) {
+                setState(() {});
+              },
+              onFieldSubmitted: (value) {
+                if (value.isEmpty) {
+                  return;
+                }
 
-              context.read<ModerationCubit>().sendCommand(value);
-              controller.clear();
-              focusNode.requestFocus();
-            },
+                context.read<ModerationCubit>().sendCommand(value);
+                controller.clear();
+                focusNode.requestFocus();
+              },
+            ),
           ),
         ),
       ],
@@ -570,59 +573,6 @@ class _PunishmentContainerState extends State<_PunishmentContainer> {
   }
 }
 
-class _LocalControlInfo extends StatelessWidget {
-  const _LocalControlInfo();
-
-  @override
-  Widget build(BuildContext context) {
-    return BlocBuilder<ModerationCubit, ModerationServerState>(
-      builder: (context, state) {
-        return KyberEventContainer(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: DefaultTextStyle(
-              style: const TextStyle(
-                color: kWhiteColor,
-                fontFamily: FontFamily.iBMPlexMono,
-                fontSize: 13,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 10,
-                children: [
-                  Text(
-                    'LOCAL DEDICATED SERVER'.toUpperCase(),
-                    style: const TextStyle(
-                      fontFamily: FontFamily.battlefrontUI,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 20,
-                    ),
-                  ),
-                  Text('Server: ${state.server?.name ?? '-'}'),
-                  Text(
-                    'Players: ${state.players.length}/'
-                    '${state.server?.maxPlayerCount ?? 0}',
-                  ),
-                  Text('Blacklist: ${state.localBlacklistEntries.length}'),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Available local controls:',
-                  ),
-                  const Text('- Kick / ban / swap players from live teams'),
-                  const Text('- Broadcast admin messages from console'),
-                  const Text('- Shuffle or swap all teams'),
-                  const Text('- Change map, restart, pause timer'),
-                  const Text('- Adjust bot counts in host settings'),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
 class _LocalBlacklistContainer extends StatelessWidget {
   const _LocalBlacklistContainer();
 
@@ -632,10 +582,10 @@ class _LocalBlacklistContainer extends StatelessWidget {
       builder: (context, state) {
         final entries = state.localBlacklistEntries;
         if (entries.isEmpty) {
-          return const Center(
+          return Center(
             child: Text(
-              'No local blacklist entries',
-              style: TextStyle(
+              context.l10n.text('moderation.empty'),
+              style: const TextStyle(
                 fontFamily: FontFamily.battlefrontUI,
                 fontSize: 18,
               ),
@@ -648,10 +598,10 @@ class _LocalBlacklistContainer extends StatelessWidget {
           itemBuilder: (context, index) {
             final entry = entries.elementAt(index);
             final expires = entry.expiresAt == null
-                ? 'PERMANENT'
+                ? context.l10n.text('moderation.forever')
                 : DateFormat.yMd().add_Hm().format(entry.expiresAt!);
             return AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
+              duration: KyberMotion.time(context, KyberMotion.response),
               decoration: BoxDecoration(
                 color: index.isEven
                     ? const Color(0xFFD9D9D9).withValues(alpha: .1)
@@ -670,14 +620,17 @@ class _LocalBlacklistContainer extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'UNTIL: $expires',
+                    context.l10n.text(
+                      'moderation.until',
+                      params: {'time': expires},
+                    ),
                     style: const TextStyle(
                       fontFamily: FontFamily.iBMPlexMono,
                       fontSize: 12,
                     ),
                   ),
                   Text(
-                    'REASON: ${entry.reason}',
+                    entry.reason,
                     style: const TextStyle(
                       fontFamily: FontFamily.iBMPlexMono,
                       fontSize: 12,
@@ -685,7 +638,7 @@ class _LocalBlacklistContainer extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   KyberButton(
-                    text: 'UNBAN',
+                    text: context.l10n.text('moderation.unban'),
                     onPressed: () {
                       unawaited(
                         context.read<ModerationCubit>().unbanPlayer(entry.id),
@@ -725,12 +678,12 @@ class _Punishment extends StatelessWidget {
           onClick: onTap,
           builder: (context, hovered) {
             return AnimatedDefaultTextStyle(
-              duration: const Duration(milliseconds: 150),
+              duration: KyberMotion.time(context, KyberMotion.response),
               style: TextStyle(
                 color: hovered ? Colors.black : Colors.white,
               ),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
+                duration: KyberMotion.time(context, KyberMotion.response),
                 decoration: BoxDecoration(
                   color: hovered
                       ? const Color(0xFFD9D9D9)
@@ -903,12 +856,12 @@ class _ModeratorContainerState extends State<_ModeratorContainer> {
             return HoverBuilder(
               builder: (context, hovered) {
                 return AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 150),
+                  duration: KyberMotion.time(context, KyberMotion.response),
                   style: TextStyle(
                     color: hovered ? Colors.black : Colors.white,
                   ),
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
+                    duration: KyberMotion.time(context, KyberMotion.response),
                     decoration: BoxDecoration(
                       color: hovered
                           ? const Color(0xFFD9D9D9)
@@ -923,18 +876,27 @@ class _ModeratorContainerState extends State<_ModeratorContainer> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          player.name,
-                          style: const TextStyle(
-                            fontFamily: FontFamily.battlefrontUI,
-                            fontSize: 18,
+                        Expanded(
+                          child: Text(
+                            player.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: state.isModerator(player.id) && !hovered
+                                  ? kActiveColor
+                                  : null,
+                              fontFamily: FontFamily.battlefrontUI,
+                              fontSize: 18,
+                            ),
                           ),
                         ),
                         Row(
                           children: [
                             AnimatedOpacity(
-                              opacity: hovered ? 1 : 0,
-                              duration: const Duration(milliseconds: 100),
+                              opacity: hovered ? 1 : .58,
+                              duration: KyberMotion.time(
+                                context,
+                                KyberMotion.response,
+                              ),
                               curve: Curves.easeOut,
                               child: Row(
                                 children: [
@@ -1047,6 +1009,13 @@ class _TeamContainerState extends State<_TeamContainer> {
         final players = state.players
             .where((element) => element.teamId == widget.teamId)
             .toList();
+        if (players.isEmpty)
+          return Center(
+            child: KyberStatusText(
+              context.l10n.text('motion.waiting'),
+              style: const TextStyle(color: kWhiteColor1),
+            ),
+          );
         return SuperListView.separated(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
           itemBuilder: (context, index) {
@@ -1054,12 +1023,12 @@ class _TeamContainerState extends State<_TeamContainer> {
             return HoverBuilder(
               builder: (context, hovered) {
                 return AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 150),
+                  duration: KyberMotion.time(context, KyberMotion.response),
                   style: TextStyle(
                     color: hovered ? Colors.black : Colors.white,
                   ),
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
+                    duration: KyberMotion.time(context, KyberMotion.response),
                     decoration: BoxDecoration(
                       color: hovered
                           ? const Color(0xFFD9D9D9)
@@ -1074,23 +1043,34 @@ class _TeamContainerState extends State<_TeamContainer> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          player.name,
-                          style: const TextStyle(
-                            fontFamily: FontFamily.battlefrontUI,
-                            fontSize: 18,
+                        Expanded(
+                          child: Text(
+                            player.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: player.localModerator && !hovered
+                                  ? kActiveColor
+                                  : null,
+                              fontFamily: FontFamily.battlefrontUI,
+                              fontSize: 18,
+                            ),
                           ),
                         ),
                         Row(
                           children: [
                             AnimatedOpacity(
-                              opacity: hovered ? 1 : 0,
-                              duration: const Duration(milliseconds: 100),
+                              opacity: hovered ? 1 : .58,
+                              duration: KyberMotion.time(
+                                context,
+                                KyberMotion.response,
+                              ),
                               curve: Curves.easeOut,
                               child: Row(
                                 children: [
                                   KyberTooltip(
-                                    message: 'Swap Player'.toUpperCase(),
+                                    message: context.l10n.text(
+                                      'moderation.swap',
+                                    ),
                                     child: CustomSvgButton(
                                       onPressed: () {
                                         context
@@ -1105,14 +1085,28 @@ class _TeamContainerState extends State<_TeamContainer> {
                                   ),
                                   const SizedBox(width: 5),
                                   KyberTooltip(
-                                    message: 'Kick player'.toUpperCase(),
+                                    message: context.l10n.text(
+                                      'moderation.kick',
+                                    ),
                                     child: CustomSvgButton(
                                       onPressed: () async {
                                         final reason =
                                             await showKyberDialog<String?>(
                                               context: context,
                                               builder: (_) =>
-                                                  const ModerationInputDialog(),
+                                                  ModerationInputDialog(
+                                                    title: context.l10n.text(
+                                                      'moderation.kick',
+                                                    ),
+                                                    prompt: context.l10n.text(
+                                                      'moderation.reason',
+                                                    ),
+                                                    placeholder: '',
+                                                    submitText: context.l10n
+                                                        .text(
+                                                          'moderation.kick',
+                                                        ),
+                                                  ),
                                             );
                                         if (reason == null) {
                                           return;
@@ -1152,7 +1146,9 @@ class _TeamContainerState extends State<_TeamContainer> {
                                   ),
                                   const SizedBox(width: 5),
                                   KyberTooltip(
-                                    message: 'Ban player'.toUpperCase(),
+                                    message: context.l10n.text(
+                                      'moderation.ban',
+                                    ),
                                     child: CustomSvgButton(
                                       onPressed: () async {
                                         await showKyberDialog(
@@ -1173,7 +1169,8 @@ class _TeamContainerState extends State<_TeamContainer> {
                                     ),
                                   ),
                                   const SizedBox(width: 5),
-                                  if ((!state.moderators.contains(player) &&
+                                  if (!state.localControl &&
+                                      (!state.moderators.contains(player) &&
                                           state.server?.creatorId !=
                                               player.id) &&
                                       context

@@ -45,18 +45,48 @@ class ServerJoinCollectionService {
     modSyncManifest: modSyncManifest,
   );
 
+  ModCollectionMetaData ownLoadout({
+    required Server server,
+    required ModCollectionMetaData? host,
+    required ModCollectionMetaData personal,
+  }) {
+    final roots = host == null
+        ? server.mods.map(_findRequiredRoot).toList()
+        : _resolveCollectionLocalMods(
+            host,
+            expandCollections: false,
+          ).where(_isGameplayMod).toList();
+    if (roots.length != server.mods.length ||
+        !Iterable<int>.generate(
+          roots.length,
+        ).every((i) => _sameIdentity(roots[i], server.mods[i]))) {
+      throw StateError('Room mod loadout changed');
+    }
+    final cosmetics = _resolveCollectionLocalMods(
+      personal,
+      expandCollections: true,
+    ).where((mod) => !_isGameplayMod(mod));
+    return ModCollectionMetaData(
+      localId: server.id,
+      title: server.name,
+      mods: [
+        for (final mod in _deduplicateMods([...roots, ...cosmetics]))
+          mod.toCollectionMod(),
+      ],
+    );
+  }
+
   ServerJoinBundle buildBundle({
     required Server server,
     ModCollectionMetaData? selectedCollection,
     DirectModSyncManifest? modSyncManifest,
   }) {
-    final collection = _buildCollection(
-      server: server,
-      selectedCollection: selectedCollection,
-      modSyncManifest: modSyncManifest,
-    );
-
     if (modSyncManifest == null) {
+      final collection = _buildCollection(
+        server: server,
+        selectedCollection: selectedCollection,
+        modSyncManifest: null,
+      );
       final rootMods = _resolveCollectionLocalMods(
         collection,
         expandCollections: false,
@@ -86,6 +116,11 @@ class ServerJoinCollectionService {
         ..._resolveCosmeticLocalMods(selectedCollection),
     ];
     final launchMods = _deduplicateMods(exactMods);
+    final collection = ModCollectionMetaData(
+      localId: server.id,
+      title: server.name,
+      mods: launchMods.map((m) => m.toCollectionMod()).toList(),
+    );
     final explodedMods = launchMods
         .where((mod) {
           final category = mod.details.category.trim().toLowerCase();
@@ -121,7 +156,10 @@ class ServerJoinCollectionService {
       mods: [
         if (modSyncManifest != null ||
             selectedCollection == null ||
-            !selectedCollection.containsGameplayMods())
+            !_resolveCollectionLocalMods(
+              selectedCollection,
+              expandCollections: false,
+            ).any(_isGameplayMod))
           ...requiredMods,
         if (selectedCollection != null)
           if (modSyncManifest == null)
@@ -143,7 +181,7 @@ class ServerJoinCollectionService {
         continue;
       }
 
-      final localMod = _findRequiredRoot(serverMod, relativePath: null);
+      final localMod = _findRequiredRoot(serverMod);
 
       if (!localMod.isCollection) {
         yield localMod.toCollectionMod();
@@ -244,23 +282,13 @@ class ServerJoinCollectionService {
     }
   }
 
-  FrostyMod _findRequiredRoot(
-    ServerMod serverMod, {
-    required String? relativePath,
-  }) {
-    final localMod = relativePath == null
-        ? _mods.mods.firstWhereOrNull(
-            (mod) =>
-                mod.details.name == serverMod.name &&
-                mod.details.version == serverMod.version,
-          )
-        : _mods.mods.firstWhereOrNull(
-            (mod) =>
-                _normalizedModPath(mod) == _normalizeRelativePath(relativePath),
-          );
+  FrostyMod _findRequiredRoot(ServerMod serverMod) {
+    final localMod = _mods.mods
+        .where((mod) => _sameIdentity(mod, serverMod))
+        .singleOrNull;
     if (localMod == null) {
       throw StateError(
-        'Required Mod is not installed at the verified path: '
+        'Required Mod is missing or ambiguous: '
         '${serverMod.name} ${serverMod.version}',
       );
     }
@@ -303,20 +331,13 @@ class ServerJoinCollectionService {
     ModCollectionMetaData collection, {
     required bool expandCollections,
   }) {
-    final availableMods = [..._mods.mods, ..._mods.hiddenMods];
+    final index = LocalModIndex([..._mods.mods, ..._mods.hiddenMods]);
     final resolved = <FrostyMod>[];
     for (final collectionMod in collection.mods) {
-      final localMod = availableMods.firstWhereOrNull(
-        (candidate) =>
-            (collectionMod.filename != null &&
-                _normalizedModPath(candidate) ==
-                    _normalizeRelativePath(collectionMod.filename!)) ||
-            (candidate.details.name == collectionMod.name &&
-                candidate.details.version == collectionMod.version),
-      );
+      final localMod = index.resolve(collectionMod);
       if (localMod == null) {
         throw StateError(
-          'Required Mod is not installed: '
+          'Required Mod is missing or ambiguous: '
           '${collectionMod.name} ${collectionMod.version}',
         );
       }
@@ -327,10 +348,7 @@ class ServerJoinCollectionService {
       }
 
       for (final dependencyPath in localMod.getMods() ?? const <String>[]) {
-        final normalizedPath = _normalizeRelativePath(dependencyPath);
-        final dependency = availableMods.firstWhereOrNull(
-          (candidate) => _normalizedModPath(candidate) == normalizedPath,
-        );
+        final dependency = index.atPath(dependencyPath);
         if (dependency == null) {
           throw StateError(
             'Frosty collection dependency is missing: $dependencyPath',
@@ -362,13 +380,7 @@ class ServerJoinCollectionService {
     );
   }
 
-  String _normalizedModPath(FrostyMod mod) {
-    var path = mod.filename;
-    if (p.isAbsolute(path)) {
-      path = p.relative(path, from: ModService.getBasePath());
-    }
-    return _normalizeRelativePath(path);
-  }
+  String _normalizedModPath(FrostyMod mod) => modPathKey(mod.filename);
 
   String _normalizeRelativePath(String path) {
     return p.posix.normalize(path.replaceAll(r'\', '/')).toLowerCase();
@@ -389,7 +401,7 @@ class ServerJoinCollectionService {
 
     final canonicalBase = baseDirectory.resolveSymbolicLinksSync();
     final candidate = p.normalize(
-      p.joinAll([canonicalBase, ...p.posix.split(entry.relativePath)]),
+      p.joinAll([canonicalBase, ...p.posix.split(entry.loadPath)]),
     );
     final file = File(candidate);
     if (!file.existsSync()) {
@@ -410,7 +422,7 @@ class ServerJoinCollectionService {
     final handle = File(canonicalFile).openSync();
     try {
       final mod = switch (p.extension(canonicalFile).toLowerCase()) {
-        '.fbmod' => ModReader(handle, entry.relativePath).readMod(),
+        '.fbmod' => ModReader(handle, entry.loadPath).readMod(),
         '.fbcollection' => FrostyCollectionReader(
           handle,
           entry.relativePath,

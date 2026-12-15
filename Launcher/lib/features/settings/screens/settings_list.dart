@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/material.dart' as mt;
 import 'package:kyber_launcher/core/config/colors.dart';
@@ -75,119 +76,124 @@ class _SettingsListState extends State<SettingsList> {
   Widget build(BuildContext context) {
     final items = _items(context);
     if (selectedIndex != null) {
-      return _SettingsSubPage(
-        title: items.elementAt(selectedIndex!)['title'] as String,
-        description: items.elementAt(selectedIndex!)['description'] as String,
-        onClose: () {
-          setState(() {
-            selectedIndex = null;
-          });
-        },
-        child: items.elementAt(selectedIndex!)['child'] as Widget,
+      return KyberEntrance(
+        offset: const Offset(16, 0),
+        child: _SettingsSubPage(
+          title: items.elementAt(selectedIndex!)['title'] as String,
+          description: items.elementAt(selectedIndex!)['description'] as String,
+          onClose: () {
+            setState(() {
+              selectedIndex = null;
+            });
+          },
+          child: items.elementAt(selectedIndex!)['child'] as Widget,
+        ),
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ClipRRect(
-          borderRadius: const BorderRadius.all(
-            Radius.circular(kDefaultOuterBorderRadius - 0.5),
-          ),
-          child: BackgroundBlur(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < verticalLength; i++)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var j = 0; j < horizontalLength; j++)
-                        MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          onEnter: (_) => setState(() {
-                            hoveredIndex = i * horizontalLength + j;
-                            hoveredRow = i;
-                          }),
-                          onExit: (_) => setState(() {
-                            hoveredIndex = -1;
-                            hoveredRow = -1;
-                          }),
-                          child: GestureDetector(
-                            onTap: () {
-                              setState(() {
-                                hoveredIndex = -1;
-                                selectedIndex = i * horizontalLength + j;
-                              });
-                            },
-                            child: _SettingsContainer(
-                              horizontalIndex: j,
-                              verticalIndex: i,
-                              hoveredIndex: hoveredIndex,
-                              item:
-                                  items.elementAt(
-                                        i * horizontalLength + j,
-                                      )['title']
-                                      as String,
-                              index: i * horizontalLength + j,
-                              hoveredRow: hoveredRow,
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ClipRRect(
+            borderRadius: const BorderRadius.all(
+              Radius.circular(kDefaultOuterBorderRadius - 0.5),
+            ),
+            child: BackgroundBlur(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < verticalLength; i++)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var j = 0; j < horizontalLength; j++)
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            onEnter: (_) => setState(() {
+                              hoveredIndex = i * horizontalLength + j;
+                              hoveredRow = i;
+                            }),
+                            onExit: (_) => setState(() {
+                              hoveredIndex = -1;
+                              hoveredRow = -1;
+                            }),
+                            child: GestureDetector(
+                              onTap: () {
+                                setState(() {
+                                  hoveredIndex = -1;
+                                  selectedIndex = i * horizontalLength + j;
+                                });
+                              },
+                              child: _SettingsContainer(
+                                horizontalIndex: j,
+                                verticalIndex: i,
+                                hoveredIndex: hoveredIndex,
+                                item:
+                                    items.elementAt(
+                                          i * horizontalLength + j,
+                                        )['title']
+                                        as String,
+                                index: i * horizontalLength + j,
+                                hoveredRow: hoveredRow,
+                              ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        ClipRRect(
-          borderRadius: const BorderRadius.all(
-            Radius.circular(kDefaultInnerBorderRadius),
-          ),
-          child: Container(
-            alignment: Alignment.center,
-            width: 220,
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: decoColor,
-                width: 1.5,
+                      ],
+                    ),
+                ],
               ),
-              borderRadius: BorderRadius.circular(kDefaultInnerBorderRadius),
-            ),
-            child: FutureBuilder(
-              future: PackageInfo.fromPlatform(),
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) {
-                  return const SizedBox.shrink();
-                }
-
-                if (snapshot.data?.version == null) {
-                  return const SizedBox.shrink();
-                }
-
-                return Text(
-                  context.l10n.text(
-                    'settings.version',
-                    params: {
-                      'version': snapshot.data?.version ?? '',
-                      'build': snapshot.data?.buildNumber ?? '',
-                    },
-                  ),
-                  style: const TextStyle(
-                    fontFamily: FontFamily.iBMPlexMono,
-                    fontSize: 13,
-                    color: Colors.white,
-                  ),
-                  maxLines: 1,
-                );
-              },
             ),
           ),
-        ),
-      ],
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: const BorderRadius.all(
+              Radius.circular(kDefaultInnerBorderRadius),
+            ),
+            child: Container(
+              alignment: Alignment.center,
+              width: 220,
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: decoColor,
+                  width: 1.5,
+                ),
+                borderRadius: BorderRadius.circular(kDefaultInnerBorderRadius),
+              ),
+              child: FutureBuilder(
+                future: PackageInfo.fromPlatform(),
+                builder: (context, snapshot) {
+                  if (!snapshot.hasData) {
+                    return const SizedBox.shrink();
+                  }
+
+                  if (snapshot.data?.version == null) {
+                    return const SizedBox.shrink();
+                  }
+
+                  return Text(
+                    context.l10n.text(
+                      'settings.version',
+                      params: {
+                        'version': snapshot.data?.version ?? '',
+                        'build': snapshot.data?.buildNumber ?? '',
+                      },
+                    ),
+                    style: const TextStyle(
+                      fontFamily: FontFamily.iBMPlexMono,
+                      fontSize: 13,
+                      color: Colors.white,
+                    ),
+                    maxLines: 1,
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -219,7 +225,7 @@ class _SettingsSubPage extends StatelessWidget {
                 ),
                 child: BackgroundBlur(
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
+                    duration: KyberMotion.time(context, KyberMotion.panel),
                     decoration: const BoxDecoration(
                       borderRadius: BorderRadius.vertical(
                         top: Radius.circular(kDefaultOuterBorderRadius),
@@ -460,19 +466,22 @@ class _SettingsContainer extends StatelessWidget {
     );
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
+      duration: KyberMotion.time(context, KyberMotion.panel),
       height: 220,
-      width: 350,
+      width: ((MediaQuery.sizeOf(context).width - 64) / 3).clamp(180.0, 350.0),
       decoration: BoxDecoration(
         borderRadius: borderRadius,
         border: border,
+        color: isHovered
+            ? kActiveColor.withValues(alpha: .075)
+            : Colors.transparent,
       ),
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 150),
+            duration: KyberMotion.time(context, KyberMotion.response),
             style: TextStyle(
               color: isHovered ? kActiveColor : Colors.white,
             ),
@@ -487,19 +496,24 @@ class _SettingsContainer extends StatelessWidget {
           ),
           Expanded(
             child: Center(
-              child:
-                  [
-                        Assets.images.settings.laa,
-                        Assets.images.settings.mods,
-                        Assets.images.settings.credits,
-                        Assets.images.settings.pc,
-                        Assets.images.settings.logs,
-                        Assets.images.settings.aau,
-                      ]
-                      .elementAt(index)
-                      .svg(
-                        color: isHovered ? kActiveColor : Colors.white,
-                      ),
+              child: AnimatedScale(
+                scale: isHovered ? 1.06 : 1,
+                duration: KyberMotion.time(context, KyberMotion.panel),
+                curve: KyberMotion.settle,
+                child:
+                    [
+                          Assets.images.settings.laa,
+                          Assets.images.settings.mods,
+                          Assets.images.settings.credits,
+                          Assets.images.settings.pc,
+                          Assets.images.settings.logs,
+                          Assets.images.settings.aau,
+                        ]
+                        .elementAt(index)
+                        .svg(
+                          color: isHovered ? kActiveColor : Colors.white,
+                        ),
+              ),
             ),
           ),
         ],

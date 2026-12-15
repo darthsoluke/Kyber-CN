@@ -1,10 +1,10 @@
-import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'package:kyber_launcher/features/server_browser/services/sakura_frp_api_service.dart';
 import 'package:kyber_launcher/features/server_browser/services/sakura_frp_discovery_service.dart';
 import 'package:kyber_launcher/features/server_browser/services/sakura_host_service.dart';
@@ -19,38 +19,48 @@ class PublicInviteController extends ChangeNotifier {
   InvitePhase _phase = InvitePhase.idle;
   InvitePhase get phase => _phase;
   SakuraFrpEndpoint? endpoint;
+  Uri? verifiedMirror;
   String? errorKey;
   Process? _client;
   Timer? _poll;
-  bool _checking = false;
+  List<int> _lastIds = const [];
+  Future<void> _settled = Future<void>.value();
+  Future<void> get settled => _settled;
 
   void _online(
     SakuraFrpEndpoint address,
     SakuraHostPlan plan,
-    SakuraHostService service,
+    SakuraFrpApiService api,
     int generation,
   ) {
-    var missedChecks = 0;
-    _poll = Timer.periodic(const Duration(seconds: 30), (_) async {
-      if (_checking) return;
-      _checking = true;
+    const interval = Duration(seconds: 30);
+    Future<void> check() async {
+      var delay = interval;
       try {
-        final current = await service.provision(plan, create: false);
+        final rows = await api.listTunnels();
         if (generation != _generation) return;
-        missedChecks = 0;
+        final current = plan.onlineEndpoint(rows, _lastIds);
         if (current == null) {
           _fail('invite.timeout');
-        } else if (endpoint?.toEndpointLine() != current.toEndpointLine()) {
+        } else if (errorKey != null ||
+            endpoint?.toEndpointLine() != current.toEndpointLine()) {
           _transition(InvitePhase.online, address: current);
         }
       } on Object catch (error) {
         if (generation != _generation) return;
         final key = FailureArea.sakuraNode.key(error);
-        if (key != 'failure.sakuraNetwork' || ++missedChecks >= 3) _fail(key);
-      } finally {
-        _checking = false;
+        final retry = SakuraFrpApiService.retryAfter(error);
+        if (retry == null && key != 'failure.sakuraNetwork') {
+          _fail(key);
+          return;
+        }
+        if (retry != null && retry > delay) delay = retry;
+        _transition(InvitePhase.online, address: endpoint, error: key);
       }
-    });
+      if (generation == _generation) _poll = Timer(delay, check);
+    }
+
+    _poll = Timer(interval, check);
     _transition(InvitePhase.online, address: address);
   }
 
@@ -74,69 +84,84 @@ class PublicInviteController extends ChangeNotifier {
     SakuraHostPlan plan,
     String token,
     SakuraFrpApiService api,
-  ) async {
-    if (active) return;
+  ) {
+    if (active) return _settled;
     final generation = ++_generation;
+    // Serialize creation and process startup with the preceding cancellation.
+    _settled = _settled.then((_) => _connect(plan, token, api, generation));
     _transition(InvitePhase.preparing);
+    return _settled;
+  }
+
+  Future<void> _connect(
+    SakuraHostPlan plan,
+    String token,
+    SakuraFrpApiService api,
+    int generation,
+  ) async {
+    if (generation != _generation) return;
     var area = FailureArea.sakuraTunnel;
     try {
-      final service = SakuraHostService(api);
-      final ready = await service.provision(
+      final ids = await SakuraHostService(api).prepare(
         plan,
-        create: true,
+        stopping: _lastIds,
         cancelled: () => generation != _generation,
       );
-      if (generation != _generation) return;
-      if (ready != null) {
-        _online(ready, plan, service, generation);
-        return;
-      }
-      final rows = await api.listTunnels();
-      if (generation != _generation) return;
-      final ids = <int>[];
-      for (final spec in plan.tunnels) {
-        final tunnel = plan.match(spec, rows);
-        if (tunnel == null || tunnel.id <= 0 || tunnel.status != 0) {
-          throw StateError('Tunnel is unavailable');
-        }
-        if (!tunnel.online) ids.add(tunnel.id);
-      }
+      if (generation != _generation || ids == null) return;
       area = FailureArea.sakuraClient;
       _transition(InvitePhase.connecting);
-      if (ids.isNotEmpty) {
-        final process = await startClient(token, ids);
-        if (generation != _generation) {
-          process.kill();
-          return;
-        }
-        _client = process;
-        unawaited(
-          process.exitCode.then((_) {
-            if (generation == _generation) _fail('invite.client');
-          }),
-        );
+      if (generation != _generation) return;
+      final process = await startClient(token, ids);
+      _lastIds = ids;
+      if (generation != _generation) {
+        process.kill();
+        await process.exitCode;
+        return;
       }
+      _client = process;
+      unawaited(
+        process.exitCode.then((_) {
+          if (generation != _generation) return;
+          _client = null;
+          _fail('invite.client');
+        }),
+      );
+      area = FailureArea.sakuraNode;
       for (var i = 0; i < 15; i++) {
         await Future<void>.delayed(const Duration(seconds: 2));
         if (generation != _generation) return;
-        final result = await service.provision(plan, create: false);
+        final result = plan.onlineEndpoint(await api.listTunnels(), ids);
         if (generation != _generation) return;
         if (result != null) {
-          _online(result, plan, service, generation);
+          _online(result, plan, api, generation);
           return;
         }
       }
       _fail('invite.timeout');
+    } on SakuraTunnelInUse {
+      if (generation == _generation) _fail('invite.tunnelInUse');
     } on Object catch (error) {
-      if (generation == _generation) _fail(area.key(error));
+      if (generation != _generation) return;
+      _fail(
+        SakuraFrpApiService.sessionExpired(error)
+            ? 'invite.loginFailed'
+            : area.key(error),
+      );
     }
   }
 
   void _release() {
+    verifiedMirror = null;
     _generation++;
     _poll?.cancel();
-    _client?.kill();
+    final process = _client;
     _client = null;
+    if (process != null) {
+      process.kill();
+      _settled = _settled.then((_) async {
+        await process.exitCode;
+      });
+    }
   }
 
   void _fail(String key) {

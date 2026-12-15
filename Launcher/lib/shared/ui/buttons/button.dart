@@ -1,20 +1,19 @@
-import 'dart:async';
-import 'dart:ui';
-
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/gen/fonts.gen.dart';
-import 'package:tinycolor2/tinycolor2.dart';
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 
-class KyberButton extends StatefulWidget {
+enum KyberButtonTone { secondary, primary, danger }
+
+class KyberButton extends StatelessWidget {
   const KyberButton({
     required String this.text,
     required this.onPressed,
     super.key,
     this.icon,
+    this.tone = KyberButtonTone.secondary,
     this.fontSize,
   }) : child = null,
-       highlighted = false,
        padding = null;
 
   const KyberButton._({
@@ -22,7 +21,7 @@ class KyberButton extends StatefulWidget {
     this.fontSize,
     this.onPressed,
     this.child,
-    this.highlighted = false,
+    this.tone = KyberButtonTone.secondary,
     this.padding,
     super.key,
   }) : icon = null;
@@ -38,7 +37,7 @@ class KyberButton extends StatefulWidget {
       text: text,
       onPressed: onPressed,
       fontSize: fontSize,
-      highlighted: true,
+      tone: KyberButtonTone.primary,
     );
   }
 
@@ -66,192 +65,110 @@ class KyberButton extends StatefulWidget {
   final void Function()? onPressed;
   final EdgeInsets? padding;
   final Widget? child;
-  final bool highlighted;
-
-  @override
-  State<KyberButton> createState() => _KyberButtonState();
-}
-
-class _KyberButtonState extends State<KyberButton>
-    with TickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _animation;
-  final FocusNode _focusNode = FocusNode();
-
-  bool hover = false;
-
-  int get animationDuration => widget.highlighted ? 2 : 150;
-
-  @override
-  void initState() {
-    super.initState();
-
-    _controller = AnimationController(
-      vsync: this,
-      duration: Duration(milliseconds: animationDuration),
-    );
-
-    _animation = CurvedAnimation(
-      parent: _controller,
-      curve: Curves.easeInOut,
-    );
-    _focusNode.addListener(() {
-      if (mounted) {
-        setState(() {});
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  void setHover({required bool hover}) {
-    unawaited(_controller.animateTo(hover ? 1 : 0));
-  }
-
-  bool get disabled => widget.onPressed == null;
+  final KyberButtonTone tone;
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    final primary = tone == KyberButtonTone.primary;
+    final danger = tone == KyberButtonTone.danger;
+    final accent = danger ? const Color(0xffff6965) : kActiveColor;
     return SelectionContainer.disabled(
-      child: FocusBorder(
-        style: const FocusThemeData(
-          renderOutside: true,
-          primaryBorder: BorderSide(
-            color: kButtonBorder,
-            width: 4,
-          ),
-        ),
-        focused: _focusNode.hasFocus,
-        renderOutside: true,
-        child: GestureDetector(
-          onTap: () {
-            if (disabled) {
-              return;
-            }
-
-            widget.onPressed?.call();
-          },
-          child: ClipPath(
-            clipper: CurveClipper(),
-            child: FocusableActionDetector(
-              focusNode: _focusNode,
-              onShowFocusHighlight: (v) {
-                if (mounted) setState(() {});
-              },
-              onShowHoverHighlight: (v) {
-                if (mounted) setState(() {});
-              },
-              actions: {
-                ActivateIntent: CallbackAction<ActivateIntent>(
-                  onInvoke: (_) => widget.onPressed?.call(),
+      child: HoverButton(
+        onPressed: onPressed,
+        builder: (context, states) {
+          final hot =
+              enabled &&
+              (states.isHovered || states.isFocused || states.isPressed);
+          final pressed = enabled && states.isPressed;
+          final fg = !enabled
+              ? kGrayColor
+              : primary
+              ? const Color(0xff131a21)
+              : hot || danger
+              ? accent
+              : kWhiteColor;
+          final edge = !enabled
+              ? decoColor
+              : hot || primary
+              ? accent
+              : danger
+              ? accent.withValues(alpha: .7)
+              : kButtonBorder;
+          final bg = primary && enabled
+              ? Color.lerp(accent, Colors.white, hot ? 0.21 : 0)!
+              : hot
+              ? accent.withValues(alpha: .15)
+              : danger && enabled
+              ? accent.withValues(alpha: .06)
+              : const Color(0x7804080c);
+          final duration = KyberMotion.time(
+            context,
+            pressed ? const Duration(milliseconds: 65) : KyberMotion.response,
+          );
+          return AnimatedScale(
+            scale: pressed ? 0.975 : 1,
+            duration: duration,
+            curve: KyberMotion.settle,
+            child: ClipPath(
+              clipper: CurveClipper(),
+              child: TweenAnimationBuilder<Color?>(
+                duration: duration,
+                tween: ColorTween(end: edge),
+                builder: (_, color, child) => CustomPaint(
+                  foregroundPainter: _EdgePainter(color ?? edge, icon != null),
+                  child: child,
                 ),
-                ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
-                  onInvoke: (_) => widget.onPressed?.call(),
-                ),
-              },
-              enabled: !disabled,
-              child: Semantics(
-                button: true,
-                enabled: !disabled,
-                focusable: !disabled,
-                focused: _focusNode.hasFocus,
-                label: widget.text?.trim().isEmpty ?? true ? null : widget.text,
-                child: MouseRegion(
-                  onEnter: (event) => setHover(hover: true),
-                  onExit: (event) => setHover(hover: false),
-                  cursor: disabled
-                      ? SystemMouseCursors.forbidden
-                      : SystemMouseCursors.click,
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                    child: ColoredBox(
-                      color: Colors.black.withValues(alpha: .4),
-                      child: CustomPaint(
-                        painter: CurvePainter(
-                          animation: _animation,
-                          disabled: disabled,
-                          highlighted: widget.highlighted,
-                          hasIcon: widget.icon != null,
-                        ),
-                        isComplex: true,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (widget.icon != null) ...[
-                              SizedBox(
-                                width: 35,
-                                child: Center(
-                                  child: widget.icon,
+                child: AnimatedContainer(
+                  duration: duration,
+                  curve: KyberMotion.settle,
+                  color: bg,
+                  child: IconTheme.merge(
+                    data: IconThemeData(color: fg),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (icon != null)
+                          SizedBox(width: 35, child: Center(child: icon)),
+                        Flexible(
+                          child: Padding(
+                            padding:
+                                padding ??
+                                EdgeInsets.fromLTRB(
+                                  icon == null ? 20 : 14,
+                                  7,
+                                  22,
+                                  7,
                                 ),
+                            child: AnimatedDefaultTextStyle(
+                              duration: duration,
+                              curve: KyberMotion.settle,
+                              style: TextStyle(
+                                color: fg,
+                                fontSize: fontSize?.toDouble() ?? 16,
+                                fontWeight: FontWeight.w700,
+                                fontFamily: FontFamily.battlefrontUI,
                               ),
-                            ],
-                            Center(
-                              child: Padding(
-                                padding:
-                                    widget.padding ??
-                                    const EdgeInsets.symmetric(
-                                      horizontal: 20,
-                                      vertical: 7,
-                                    ).copyWith(
-                                      left: widget.icon != null ? 14 : null,
-                                      right: 22,
-                                    ),
-                                child: DefaultTextStyleTransition(
-                                  style: TextStyleTween(
-                                    begin: TextStyle(
-                                      fontFamily: FontFamily.battlefrontUI,
-                                      color: disabled
-                                          ? kInactiveColor.darken(20)
-                                          : kWhiteColor,
-                                      fontWeight: FontWeight.w700,
-                                      fontSize:
-                                          widget.fontSize?.toDouble() ?? 16,
-                                    ),
-                                    end: TextStyle(
-                                      fontFamily: FontFamily.battlefrontUI,
-                                      color: disabled
-                                          ? kInactiveColor
-                                          : kActiveColor,
-                                      fontWeight: FontWeight.w700,
-                                      fontSize:
-                                          widget.fontSize?.toDouble() ?? 16,
-                                      shadows: [
-                                        Shadow(
-                                          color: kActiveColor.withValues(
-                                            alpha: 0.5,
-                                          ),
-                                          blurRadius: 5,
-                                        ),
-                                      ],
-                                    ),
-                                  ).animate(_animation),
-                                  child:
-                                      widget.child ??
-                                      Text(
-                                        widget.text?.toUpperCase() ?? '',
-                                        maxLines: 1,
-                                        textAlign: widget.icon == null
-                                            ? TextAlign.center
-                                            : null,
-                                      ),
-                                ),
-                              ),
+                              child:
+                                  child ??
+                                  Text(
+                                    text?.toUpperCase() ?? '',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                  ),
                             ),
-                          ],
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -285,75 +202,26 @@ class CurveClipper extends CustomClipper<Path> {
   }
 }
 
-class CurvePainter extends CustomPainter {
-  CurvePainter({
-    required this.animation,
-    required this.disabled,
-    required this.highlighted,
-    required this.hasIcon,
-  }) : super(repaint: animation);
-  final Animation<double> animation;
-  final bool highlighted;
-  final bool hasIcon;
-  final bool disabled;
-
+class _EdgePainter extends CustomPainter {
+  const _EdgePainter(this.color, this.divider);
+  final Color color;
+  final bool divider;
   @override
   void paint(Canvas canvas, Size size) {
-    final path_0 = Path();
-    path_0.moveTo(5, 0);
-    path_0.lineTo(size.width - 12.5, 0);
-    path_0.lineTo(size.width, 12.5);
-    path_0.lineTo(size.width, size.height - 5);
-    path_0.quadraticBezierTo(
-      size.width,
-      size.height,
-      size.width - 5,
-      size.height,
-    );
-    path_0.lineTo(5, size.height);
-    path_0.quadraticBezierTo(0, size.height, 0, size.height - 5);
-    path_0.lineTo(0, 5);
-    path_0.quadraticBezierTo(0, 0, 5, 0);
-    path_0.close();
-
-    final path_1 = Path();
-    path_1.moveTo(33, 0);
-    path_1.lineTo(33, size.height);
-    path_1.close();
-
-    late Color color;
-    if (!highlighted) {
-      if (disabled) {
-        color = kWhiteBackgroundColor.darken();
-      } else {
-        color = ColorTween(
-          begin: kButtonBorder,
-          end: kActiveColor,
-        ).evaluate(animation)!;
-        //color = kButtonBorder;
-      }
-    } else {
-      color = kActiveColor;
-    }
-
-    final paintStroke0 = Paint()
+    final stroke = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = highlighted
-          ? Tween<double>(begin: 3, end: 5).evaluate(animation)
-          : 4
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    canvas.drawPath(path_0, paintStroke0);
-    if (hasIcon) {
-      paintStroke0.strokeWidth = 2;
-      canvas.drawPath(path_1, paintStroke0);
-    }
+      ..strokeWidth = 3;
+    canvas.drawPath(CurveClipper().getClip(size), stroke);
+    if (divider)
+      canvas.drawLine(
+        const Offset(35, 0),
+        Offset(35, size.height),
+        stroke..strokeWidth = 1.5,
+      );
   }
 
   @override
-  bool shouldRepaint(CustomPainter oldDelegate) {
-    return true;
-  }
+  bool shouldRepaint(_EdgePainter old) =>
+      color != old.color || divider != old.divider;
 }

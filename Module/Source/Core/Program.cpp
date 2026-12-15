@@ -1,6 +1,7 @@
 // Copyright Armchair Developers / Sean Kahler. Licensed under GPLv3.
 
 #include <Core/Program.h>
+#include <Core/LocalModeration.h>
 #include <Bridge/MinecraftRenderer.h>
 #include <Bridge/MinecraftBridgeRuntime.h>
 
@@ -477,6 +478,7 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
     else if (name == "ServerPlayerDisconnectMessage")
     {
         ServerPlayerDisconnectMessage* msg = (ServerPlayerDisconnectMessage*)message;
+        localModeration.Forget(msg->m_player);
 
         if (g_program->m_server->IsRunning())
         {

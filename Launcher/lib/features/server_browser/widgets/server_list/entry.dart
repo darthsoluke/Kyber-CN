@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:collection/collection.dart';
@@ -98,7 +99,7 @@ class ServerListEntry extends StatelessWidget {
       builder: (context, focusOrHover) {
         final hovered = hoveredIndex == index + 1 || focusOrHover;
         return AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
+          duration: KyberMotion.time(context, KyberMotion.response),
           decoration: BoxDecoration(
             border: Border(
               top: index == 0
@@ -126,7 +127,7 @@ class ServerListEntry extends StatelessWidget {
           child: SizedBox(
             height: 65,
             child: AnimatedDefaultTextStyle(
-              duration: const Duration(milliseconds: 150),
+              duration: KyberMotion.time(context, KyberMotion.response),
               style: TextStyle(
                 fontFamily: FontFamily.battlefrontUI,
                 color: hovered
@@ -278,7 +279,7 @@ class _JoinButtonState extends State<_JoinButton> {
   @override
   Widget build(BuildContext context) {
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
+      duration: KyberMotion.time(context, KyberMotion.response),
       width: 70,
       alignment: Alignment.center,
       decoration: const BoxDecoration(

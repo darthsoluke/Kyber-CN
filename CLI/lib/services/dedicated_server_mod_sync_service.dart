@@ -25,15 +25,19 @@ final class DedicatedServerModSyncException implements Exception {
 }
 
 final class DedicatedServerModSyncService {
-  DedicatedServerModSyncService({required Logger logger}) : _logger = logger;
+  DedicatedServerModSyncService({
+    required Logger logger,
+    this.discoveryPort = 25249,
+  }) : _logger = logger;
 
   final Logger _logger;
+  final int discoveryPort;
 
   HttpServer? _server;
   DedicatedServerModSyncManifest? _manifest;
   int _activeRequests = 0;
 
-  Future<DedicatedServerModSyncManifest?> start({
+  Future<DedicatedServerModSyncManifest?> prepare({
     required List<FrostyMod> gameplayMods,
     int port = dedicatedModSyncPort,
   }) async {
@@ -51,6 +55,12 @@ final class DedicatedServerModSyncService {
       return null;
     }
 
+    return manifest;
+  }
+
+  // Open the listener only after BFII has finished spawning its activation helpers.
+  Future<void> listen(DedicatedServerModSyncManifest manifest) async {
+    final port = manifest.port;
     try {
       _server = await HttpServer.bind(InternetAddress.anyIPv4, port);
     } on SocketException catch (e) {
@@ -74,7 +84,6 @@ final class DedicatedServerModSyncService {
         'manifestSha256=${manifest.sha256}',
       )
       ..info('Mod sync HTTP server listening on 0.0.0.0:$port');
-    return manifest;
   }
 
   Future<void> stop() async {
@@ -174,13 +183,15 @@ final class DedicatedServerModSyncService {
       final receive = socket
           .where((event) => event == RawSocketEvent.read)
           .map((_) => socket.receive())
-          .where((d) => d != null && d.port == 25249 && d.address.isLoopback)
+          .where(
+            (d) => d != null && d.port == discoveryPort && d.address.isLoopback,
+          )
           .first
           .timeout(const Duration(seconds: 2));
       socket.send(
         utf8.encode('KYBER_LAN_DISCOVERY_V1:$nonce'),
         InternetAddress.loopbackIPv4,
-        25249,
+        discoveryPort,
       );
       final packet = await receive;
       final data =
@@ -358,8 +369,14 @@ final class DedicatedServerModSyncManifest {
       final preparedFiles = <_PreparedModSyncFile>[];
       for (var fileIndex = 0; fileIndex < sourcePaths.length; fileIndex++) {
         final sourcePath = normalize(sourcePaths[fileIndex]);
-        if (!seen.add(sourcePath.toLowerCase())) {
-          continue;
+        final key = posix
+            .normalize(sourcePath.replaceAll(r'\', '/'))
+            .toLowerCase();
+        if (!seen.add(key)) {
+          throw DedicatedServerModSyncException(
+            'Collection ${rootFile.path} declares a duplicate dependency: '
+            '$sourcePath',
+          );
         }
 
         if (fileIndex > 0 &&
@@ -429,9 +446,6 @@ final class DedicatedServerModSyncManifest {
             fileSize: prepared.fileSize,
             sha256: prepared.sha256,
             sourceModified: prepared.sourceModified,
-            publicLink: prepared.fileRole == 'root'
-                ? rootMod.details.link ?? ''
-                : '',
           ),
         );
       }
@@ -439,7 +453,6 @@ final class DedicatedServerModSyncManifest {
 
     final json = {
       'schema': 'kyber_mod_sync_v2',
-      'port': port,
       'mods': entries.map((entry) => entry.toJson()).toList(),
     };
 
@@ -457,7 +470,6 @@ final class DedicatedServerModSyncManifest {
   Map<String, Object?> toJson() {
     return {
       'schema': 'kyber_mod_sync_v2',
-      'port': port,
       'mods': mods.map((entry) => entry.toJson()).toList(),
     };
   }
@@ -539,7 +551,6 @@ final class DedicatedServerModSyncEntry {
     required this.fileSize,
     required this.sha256,
     required this.sourceModified,
-    required this.publicLink,
   });
 
   final int id;
@@ -551,7 +562,6 @@ final class DedicatedServerModSyncEntry {
   final int fileSize;
   final String sha256;
   final DateTime sourceModified;
-  final String publicLink;
 
   Map<String, Object?> toJson() {
     return {
@@ -563,7 +573,6 @@ final class DedicatedServerModSyncEntry {
       'relativePath': relativePath,
       'fileSize': fileSize,
       'sha256': sha256,
-      'publicLink': publicLink,
       'serverHostedPath': '/mods/$id/${Uri.encodeComponent(basename(path))}',
     };
   }

@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
@@ -22,8 +24,9 @@ class _ConfirmCloseDialogState extends State<ConfirmCloseDialog> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final dedicatedState = sl.get<ExternalDedicatedHostService>().state;
-    final dedicatedActive =
-        dedicatedState.status != ExternalDedicatedHostStatus.idle;
+    final dedicatedActive = sl
+        .get<ExternalDedicatedHostService>()
+        .hasActiveSession;
     final canLeaveRunning =
         dedicatedState.status == ExternalDedicatedHostStatus.running;
 
@@ -38,12 +41,31 @@ class _ConfirmCloseDialogState extends State<ConfirmCloseDialog> {
               : 'close.gameDescription',
         ),
       ),
-      constraints: const BoxConstraints(maxWidth: 560, maxHeight: 320),
+      constraints: const BoxConstraints(maxWidth: 650, maxHeight: 350),
       actions: [
         KyberButton(
           text: l10n.text('common.cancel'),
           onPressed: _stopping ? null : Navigator.of(context).pop,
         ),
+        if (Platform.isWindows && canLeaveRunning)
+          KyberButton.highlight(
+            text: l10n.text('motion.minimize'),
+            onPressed: _stopping
+                ? null
+                : () async {
+                    try {
+                      await const MethodChannel(
+                        'kybercn/tray',
+                      ).invokeMethod<void>('minimize');
+                      if (context.mounted) Navigator.pop(context);
+                    } on PlatformException {
+                      if (context.mounted)
+                        NotificationService.error(
+                          message: l10n.text('motion.trayError'),
+                        );
+                    }
+                  },
+          ),
         if (canLeaveRunning)
           KyberButton(
             text: l10n.text('close.keepServerRunning'),
@@ -55,6 +77,7 @@ class _ConfirmCloseDialogState extends State<ConfirmCloseDialog> {
                   },
           ),
         KyberButton(
+          tone: KyberButtonTone.danger,
           text: dedicatedActive
               ? l10n.text('close.stopServerAndExit')
               : l10n.text('close.exit'),

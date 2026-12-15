@@ -13,6 +13,8 @@ param(
     [string]$ServerAddress = '',
     [string]$ServerName = '',
     [int]$ServerPort = 0,
+    [string]$ExpectedSession = '',
+    [switch]$Discover,
     [int]$ServerInterfacePort = 0,
     [int]$ClientInterfacePort = 0,
     [int]$MaxPlayers = 0,
@@ -415,15 +417,117 @@ function Exit-WithError {
     exit 1
 }
 
+function Select-HostPort {
+    param([int]$Preferred, [switch]$Udp, [int[]]$Exclude = @(), [int[]]$Pool = @())
+    $type = if ($Udp) { 'Dgram' } else { 'Stream' }
+    $protocol = if ($Udp) { 'Udp' } else { 'Tcp' }
+    # Probe an exclusive bind: listener enumeration misses reserved Windows ports.
+    $ports = if ($Pool.Count) { $Pool } else {
+        # Keep alternate ports stable so the same tunnel slots can be reused.
+        $Preferred
+        for ($i = 1; $i -le 16; $i++) {
+            $next = $Preferred + $i
+            if ($next -le 65535 -and $next -notin @(25246,25247,25248,25249)) { $next }
+        }
+        0
+    }
+    foreach ($candidate in $ports) {
+        if ($candidate -in $Exclude) { continue }
+        $socket = [Net.Sockets.Socket]::new('InterNetwork', $type, $protocol)
+        try {
+            $socket.ExclusiveAddressUse = $true
+            $socket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Any, $candidate))
+            if (!$Udp) { $socket.Listen(1) }
+            return $socket.LocalEndPoint.Port
+        } catch [Net.Sockets.SocketException] {
+            if ($_.Exception.NativeErrorCode -notin @(10013,10048)) { throw }
+        } finally { $socket.Dispose() }
+    }
+    throw "No available $protocol host port"
+}
+
+function Write-HostPorts {
+    param($Record)
+    Write-Host "Server UDP port: $($Record.port)"
+    if ($Record.interfacePort) { Write-Host "Interface port: $($Record.interfacePort)" }
+    if ($Record.discoveryPort) { Write-Host "Discovery UDP port: $($Record.discoveryPort)" }
+    if ($Record.modSync) {
+        Write-Host 'Mod sync: enabled'
+        if ($Record.modSyncPort) { Write-Host "Mod sync TCP port: $($Record.modSyncPort)" }
+    }
+}
+
+function Get-DedicatedRecord {
+    $marker = Read-SessionFile $PidFile
+    if (!$marker) { return }
+    if ($marker.schema -ne 'kyber_dedicated_pid_v2' -or !$marker.cli.StartTimeUtc) {
+        throw 'Invalid dedicated session record.'
+    }
+    if (!$marker.game) {
+        $gameIdentity = Read-SessionFile (Get-GameMarkerPath $marker)
+        if ($gameIdentity) { $marker | Add-Member -NotePropertyName game -NotePropertyValue $gameIdentity -Force }
+    }
+    return $marker
+}
+
+function Read-SessionFile {
+    param([string]$Path)
+    try {
+        $file = [IO.File]::Open($Path, 'Open', 'Read', [IO.FileShare]'Read, Delete')
+    } catch [IO.FileNotFoundException] { return }
+    try {
+        $reader = [IO.StreamReader]::new($file, [Text.Encoding]::UTF8)
+        try { return ($reader.ReadToEnd() | ConvertFrom-Json) }
+        finally { $reader.Dispose() }
+    } finally { $file.Dispose() }
+}
+
+function Get-SessionId {
+    param($Record)
+    return "$($Record.cli.Id)-$(([datetime]$Record.cli.StartTimeUtc).ToUniversalTime().Ticks)"
+}
+
+function Get-GameMarkerPath {
+    param($Record)
+    return "$PidFile.$(Get-SessionId $Record).game"
+}
+
 function Get-InstanceProcess {
     param([int]$Port, [string]$Role)
-    if (!(Test-Path -LiteralPath $PidFile -PathType Leaf)) { return }
-    $marker = Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($marker.schema -ne 'kyber_dedicated_pid_v2' -or $marker.port -ne $Port) { return }
+    $marker = Get-DedicatedRecord
+    if (!$marker -or $marker.port -ne $Port) { return }
     $identity = $marker.$Role
-    if (!$identity -or !$identity.StartTimeUtc -or !$identity.ExecutablePath) { return }
+    if ($Role -eq 'game' -and !$identity -and $marker.stdout) {
+        return Get-LoggedGame $marker
+    }
+    if (!$identity) { return }
+    if (!$identity.StartTimeUtc -or !$identity.ExecutablePath) {
+        throw "Incomplete dedicated $Role identity."
+    }
+    $expectedName = if ($Role -eq 'game') { 'kyber_starwarsbattlefrontii' } else { 'kyber_cli' }
+    if ($identity.ProcessName -ne $expectedName) { throw "Unexpected dedicated $Role identity." }
     $process = Get-Process -Id $identity.Id -ErrorAction SilentlyContinue
+    # Pin the process handle before checking identity and keep it through Kill().
+    if ($process) { $null = $process.Handle }
     if ($process -and (Test-DedicatedProcessIdentity $process $identity)) { return $process }
+}
+
+# The CLI can exit between writing the PID and the next readiness poll.
+function Get-LoggedGame {
+    param($Record, [System.Diagnostics.Process]$LaunchingCli)
+    $log = Get-Item -LiteralPath $Record.stdout -ErrorAction SilentlyContinue
+    if (!$log) { return }
+    $content = Get-Content -LiteralPath $log.FullName -Raw
+    if ($content -notmatch '(?:Dedicated BFII host process resolved through Maxima: PID |BFII launch pending LSX, PID: |BFII host-server process started with PID: )(\d+)') { return }
+    $game = Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
+    if (!$game) { return }
+    $null = $game.Handle
+    $log.Refresh()
+    $started = $game.StartTime.ToUniversalTime()
+    if ($game.ProcessName -eq 'kyber_starwarsbattlefrontii' -and
+        (Get-ProcessPathSafe $game) -ieq $Record.gamePath -and
+        $started -ge ([datetime]$Record.cli.StartTimeUtc).ToUniversalTime() -and
+        (($LaunchingCli -and !$LaunchingCli.HasExited) -or $started -le $log.LastWriteTimeUtc)) { return $game }
 }
 
 function Get-DedicatedServerProcess {
@@ -445,20 +549,34 @@ function Get-ProcessPathSafe {
 }
 
 function Write-DedicatedPidMarker {
-    param([System.Diagnostics.Process]$Process, [int]$Port, [System.Diagnostics.Process]$Game)
-    $cliIdentity = New-DedicatedProcessIdentity $Process
-    $cliIdentity.ExecutablePath = $CliExe
-    $gameIdentity = $null
-    if ($Game) { $gameIdentity = New-DedicatedProcessIdentity $Game }
-    $marker = [ordered]@{
-        schema = 'kyber_dedicated_pid_v2'
-        cli = $cliIdentity
-        game = $gameIdentity
-        port = $Port
-        modSync = ($env:KYBER_SERVER_MOD_SYNC_ENABLED -eq '1')
+    param($Record)
+    # Publish each identity once. Registering BFII must not replace the live CLI record.
+    $path = $PidFile
+    $identity = $Record
+    if ($Record.game) {
+        $path = Get-GameMarkerPath $Record
+        $identity = $Record.game
     }
-    $marker | ConvertTo-Json -Compress | Set-Content -LiteralPath "$PidFile.$PID" -Encoding UTF8
-    Move-Item -LiteralPath "$PidFile.$PID" -Destination $PidFile -Force
+    $temp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $identity | ConvertTo-Json -Compress | Set-Content -LiteralPath $temp -Encoding UTF8
+        [IO.File]::Move($temp, $path)
+    } catch {
+        throw "HOST_SESSION_WRITE: $($_.Exception.GetBaseException().Message)"
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
+function Remove-DedicatedRecord {
+    param($Record)
+    # Only called while holding the host lock and after both processes are gone.
+    try {
+        [IO.File]::Delete($PidFile)
+        [IO.File]::Delete((Get-GameMarkerPath $Record))
+    } catch {
+        throw "HOST_SESSION_WRITE: $($_.Exception.GetBaseException().Message)"
+    }
 }
 
 function Format-ProcessSummary {
@@ -481,12 +599,7 @@ function Get-OwnedDedicatedProcesses {
 function New-DedicatedProcessIdentity {
     param([System.Diagnostics.Process]$Process)
 
-    $startTimeUtc = $null
-    try {
-        $startTimeUtc = $Process.StartTime.ToUniversalTime().ToString('o')
-    } catch {
-        # Name and path checks still prevent an unrelated process from matching in normal cases.
-    }
+    $startTimeUtc = $Process.StartTime.ToUniversalTime().ToString('o')
 
     return [pscustomobject]@{
         Id = $Process.Id
@@ -509,7 +622,7 @@ function Test-DedicatedProcessIdentity {
     if ($null -ne $Identity.StartTimeUtc) {
         try {
             $actualStart = $Process.StartTime.ToUniversalTime()
-            if ([Math]::Abs(($actualStart - ([DateTime]$Identity.StartTimeUtc).ToUniversalTime()).TotalSeconds) -gt 2) {
+            if ($actualStart -ne ([DateTime]$Identity.StartTimeUtc).ToUniversalTime()) {
                 return $false
             }
         } catch {
@@ -579,12 +692,17 @@ function Wait-ForDedicatedShutdown {
 function Show-DedicatedStatus {
     param([int]$Port)
 
+    $record = Get-DedicatedRecord
+    if ($Discover -and $record) { $Port = $record.port }
+    if ($record -and $record.port -eq $Port) {
+        Write-Host "Dedicated session: $(Get-SessionId $record)"
+        Write-HostPorts $record
+    }
     $process = Get-DedicatedServerProcess -Port $Port
     if ($process) {
         Write-Host "Dedicated host process: running (PID: $($process.Id), name: $($process.ProcessName))"
-        Write-Host "Server UDP port: $Port"
-        $record = Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($record.modSync) { Write-Host 'Mod sync: enabled' }
+    } elseif ($remaining = @(Get-OwnedDedicatedProcesses -Port $Port)) {
+        Write-Host "Dedicated host process: partial (PID: $($remaining[0].Id), name: $($remaining[0].ProcessName))"
     } else {
         Write-Host 'Dedicated host process: not running'
     }
@@ -604,9 +722,16 @@ function Stop-DedicatedServer {
         [int]$TimeoutSeconds = $DedicatedShutdownTimeoutSeconds
     )
 
+    $record = Get-DedicatedRecord
+    if ($ExpectedSession -and $record -and
+        ($record.port -ne $Port -or (Get-SessionId $record) -ne $ExpectedSession)) {
+        throw 'Dedicated session changed; refusing to stop another instance.'
+    }
     $ownedProcesses = @(Get-OwnedDedicatedProcesses -Port $Port)
-    if (!$ownedProcesses.Count) { return $true }
-    $hadDedicatedProcess = $ownedProcesses.Count -gt 0
+    if (!$ownedProcesses.Count) {
+        if ($record -and $record.port -eq $Port) { Remove-DedicatedRecord $record }
+        return $true
+    }
     $shutdownProcesses = @{}
     foreach ($process in $ownedProcesses) {
         $shutdownProcesses[$process.Id] = $process
@@ -619,7 +744,7 @@ function Stop-DedicatedServer {
 
     foreach ($process in $ownedProcesses) {
         Write-Host ("Stopping owned dedicated process: " + (Format-ProcessSummary -Process $process))
-        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        if (!$process.HasExited) { $process.Kill() }
     }
 
     $remaining = @(
@@ -636,31 +761,9 @@ function Stop-DedicatedServer {
         return $false
     }
 
-    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
-    if ($hadDedicatedProcess) {
-        Write-Host 'Dedicated host process: stopped'
-    } else {
-        Write-Host 'Dedicated host process: not running'
-    }
+    Remove-DedicatedRecord $record
+    Write-Host 'Dedicated host process: stopped'
     return $true
-}
-
-function Stop-StartupProcesses {
-    param(
-        [System.Diagnostics.Process]$HelperProcess,
-        [int]$Port
-    )
-
-    if ($HelperProcess -and !$HelperProcess.HasExited) {
-        Stop-Process -InputObject $HelperProcess -Force -ErrorAction Stop
-        if (!$HelperProcess.WaitForExit(5000)) { throw 'Dedicated CLI did not terminate.' }
-    }
-    $owned = Get-InstanceProcess $Port 'game'
-    if ($owned) {
-        Stop-Process -InputObject $owned -Force -ErrorAction Stop
-        if (!$owned.WaitForExit(5000)) { throw 'Dedicated game did not terminate.' }
-    }
-    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
 }
 
 function Get-HostJoinAddresses {
@@ -689,7 +792,7 @@ function Ensure-LanRule {
             -Program $Program -Protocol $Protocol -LocalPort $Port `
             -Profile Private,Domain -RemoteAddress LocalSubnet | Out-Null
     } catch {
-        Write-Warning "Allow $Program on private networks for LAN play ($Protocol $Port)."
+        Write-Host "LAN_RULE_UNCONFIRMED: $Protocol $Port"
     }
 }
 
@@ -708,7 +811,6 @@ function Assert-NoInitialGameProcess {
     if ($RequestedRole -eq 'player client' -and $ServerAddress -in @('localhost','127.0.0.1')) {
         $localHostProcess = Get-DedicatedServerProcess $Port
         if ($localHostProcess -and @($existing).Count -eq 1 -and $localHostProcess.Id -eq $existing.Id) {
-            if ($ClientInterfacePort -eq $ServerInterfacePort) { throw 'The client and server require distinct control ports.' }
             return
         }
     }
@@ -759,7 +861,6 @@ function Build-ServerArguments {
     Add-ValueArgument $arguments '--mode' $script:Mode
     Add-ValueArgument $arguments '--interface-port' ($script:ServerInterfacePort).ToString()
     Add-ValueArgument $arguments '--license-mode' $script:LicenseMode
-    Add-ValueArgument $arguments '--server-password' $script:ServerPassword
     Add-ValueArgument $arguments '--raw-mods' $script:RawMods
     Add-ValueArgument $arguments '--collection-file' $script:CollectionFile
     Add-ValueArgument $arguments '--collection-mods-directory' $script:CollectionModsDirectory
@@ -780,7 +881,6 @@ function Build-ClientArguments {
     Add-ValueArgument $arguments '--game-path' $script:GamePath
     Add-ValueArgument $arguments '--module-path' $script:ModulePath
     Add-ValueArgument $arguments '--interface-port' ($script:ClientInterfacePort).ToString()
-    Add-ValueArgument $arguments '--server-password' $script:ServerPassword
     Add-ValueArgument $arguments '--raw-mods' $script:RawMods
     Add-GameArgs $arguments $script:GameArgs
     return $arguments.ToArray()
@@ -789,6 +889,7 @@ function Build-ClientArguments {
 function Wait-ForDedicatedReady {
     param(
         [System.Diagnostics.Process]$Process,
+        $Record,
         [string]$StdoutPath,
         [string]$StderrPath,
         [int]$TimeoutSeconds,
@@ -809,6 +910,13 @@ function Wait-ForDedicatedReady {
             $lastProgress = Get-Date
         }
 
+        if (!$game) {
+            $game = Get-LoggedGame $Record $Process
+            if ($game) {
+                $Record.game = New-DedicatedProcessIdentity $game
+                Write-DedicatedPidMarker $Record
+            }
+        }
         if ($Process.HasExited) {
             throw (Get-StartupFailureSummary -StderrPath $StderrPath)
         }
@@ -833,13 +941,6 @@ function Wait-ForDedicatedReady {
         }
 
         $content = Get-Content -LiteralPath $StdoutPath -Raw -ErrorAction SilentlyContinue
-        if ($content -match '(?:BFII launch pending LSX, PID|BFII host-server process started with PID): (\d+)' -and !$game) {
-            $game = Get-Process -Id ([int]$Matches[1]) -ErrorAction Stop
-            if ($game.ProcessName -ne 'kyber_starwarsbattlefrontii' -or $game.StartTime -lt $Process.StartTime) {
-                throw 'Unexpected BFII process identity.'
-            }
-            Write-DedicatedPidMarker -Process $Process -Port $ServerPort -Game $game
-        }
         if ($env:KYBER_CANCEL_FILE -and (Test-Path -LiteralPath $env:KYBER_CANCEL_FILE)) {
             # If Maxima is spawning BFII, wait for the matching PID before releasing the CLI.
             if ($game -or $content -notmatch 'Initiating game launch with') { throw 'Dedicated startup cancelled.' }
@@ -877,7 +978,7 @@ function Start-DedicatedServerProcess {
 
     $logDirectory = $LogDirectory
     New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-    $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss_fffffff'
     $stdoutPath = Join-Path $logDirectory "$LogPrefix`_$timestamp.stdout.log"
     $stderrPath = Join-Path $logDirectory "$LogPrefix`_$timestamp.stderr.log"
 
@@ -908,32 +1009,37 @@ $ServerAddress = Get-Setting $ServerAddress 'KYBER_SERVER_ADDRESS' ''
 $ServerName = Get-Setting $ServerName 'KYBER_SERVER_NAME' 'LAN Dedicated Test'
 $Map = Get-Setting $Map 'KYBER_SERVER_MAP' 'S5_1/Levels/MP/Geonosis_01/Geonosis_01'
 $Mode = Get-Setting $Mode 'KYBER_SERVER_MODE' 'HeroesVersusVillains'
+if ($PSBoundParameters.ContainsKey('ServerPort')) { Require-Port $ServerPort 'ServerPort' }
 $ServerPort = Get-IntSetting $ServerPort 'KYBER_SERVER_PORT' 25200
 $ServerInterfacePort = Get-IntSetting $ServerInterfacePort 'KYBER_SERVER_INTERFACE_PORT' 19103
 $ClientInterfacePort = Get-IntSetting $ClientInterfacePort 'KYBER_CLIENT_INTERFACE_PORT' 19104
 $MaxPlayers = Get-IntSetting $MaxPlayers 'KYBER_SERVER_MAX_PLAYERS' 2
 $LogStallTimeoutSeconds = Get-IntSetting $LogStallTimeoutSeconds 'KYBER_DEDICATED_LOG_STALL_TIMEOUT_SECONDS' 35
 
-New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
 Require-Port $ServerPort 'ServerPort'
 Require-Port $ServerInterfacePort 'ServerInterfacePort'
 Require-Port $ClientInterfacePort 'ClientInterfacePort'
+if ($Action -eq 'Host' -and $ServerPort -eq 25249) { throw 'UDP 25249 is reserved for LAN discovery.' }
+if ($ValidateOnly -and $Action -notin @('Host','Join')) { throw 'ValidateOnly requires Host or Join.' }
+New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
 
 if ($Action -eq 'Status') {
+    if (!$PSBoundParameters.ContainsKey('ServerPort')) { $Discover = $true }
     Show-DedicatedStatus -Port $ServerPort
     exit 0
 }
 
-if ($Action -eq 'Stop') {
-    $stopSucceeded = Stop-DedicatedServer -Port $ServerPort
-    if (!$stopSucceeded) {
-        exit 1
+if ($Action -in @('Stop','Cleanup')) {
+    $lock = [IO.File]::Open("$PidFile.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        if (!$PSBoundParameters.ContainsKey('ServerPort')) {
+            $current = Get-DedicatedRecord
+            if ($current) { $ServerPort = $current.port }
+        }
+        $stopSucceeded = Stop-DedicatedServer -Port $ServerPort
+    } finally {
+        $lock.Dispose()
     }
-    exit 0
-}
-
-if ($Action -eq 'Cleanup') {
-    $stopSucceeded = Stop-DedicatedServer -Port $ServerPort
     if (!$stopSucceeded) {
         exit 1
     }
@@ -995,8 +1101,18 @@ if (![string]::IsNullOrWhiteSpace($StartupCommands)) {
     $StartupCommands = Resolve-ExistingPath $StartupCommands
 }
 
-$serverArguments = Build-ServerArguments
-$clientArguments = Build-ClientArguments
+if ($Action -eq 'Join') {
+    if (!$ValidateOnly) {
+        $ClientInterfacePort = Select-HostPort -Preferred $ClientInterfacePort
+        if ($ServerAddress -in @('localhost','127.0.0.1')) {
+            $localRoom = Get-DedicatedRecord
+            if ($localRoom -and (Get-DedicatedServerProcess $localRoom.port)) {
+                $ServerPort = $localRoom.port
+            }
+        }
+    }
+    $clientArguments = Build-ClientArguments
+}
 
 Write-Host "Kyber dedicated one-click action: $Action"
 Write-Host "CLI: $CliExe"
@@ -1005,7 +1121,7 @@ Write-Host "Module: $ModulePath"
 if ($Action -eq 'Join') {
     Write-Host "Server: $ServerAddress`:$ServerPort"
 } else {
-    Write-Host "Server port: $ServerPort"
+    Write-Host "Requested server port: $ServerPort"
     Write-Host "License mode: $LicenseMode"
     if (![string]::IsNullOrWhiteSpace($DenuvoToken)) {
         Write-Host 'Denuvo token override: configured'
@@ -1016,6 +1132,7 @@ if ($Action -eq 'Join') {
 if ($ValidateOnly) {
     Write-Host 'Validation succeeded.'
     if ($Action -eq 'Host') {
+        $serverArguments = Build-ServerArguments
         Write-Host ('Server command: ' + $CliExe + ' ' + (Join-CommandLine $serverArguments))
     }
     if ($Action -eq 'Join') {
@@ -1024,28 +1141,26 @@ if ($ValidateOnly) {
     exit 0
 }
 
-if ($Action -eq 'Host') {
-    $existingDedicated = Get-DedicatedServerProcess -Port $ServerPort
-    if ($existingDedicated) {
-        Write-Host "Dedicated server already running. PID: $($existingDedicated.Id)"
-        Write-Host "Listening on UDP 0.0.0.0:$ServerPort"
-        Write-Host 'Use Join in the room panel to play on this computer.'
-        exit 0
-    }
-}
+if (![string]::IsNullOrWhiteSpace($ServerPassword)) { $env:KYBER_SERVER_PASSWORD = $ServerPassword }
 
 if ($Action -eq 'Host') {
-    Assert-NoInitialGameProcess 'dedicated server' -Port $ServerPort -AllowCleanup $CleanupOrphans.IsPresent
-    if ($ServerPort -eq 25249) { throw 'UDP 25249 is reserved for LAN discovery.' }
-    foreach ($udpPort in @($ServerPort,25249)) {
-        if (Get-NetUDPEndpoint -LocalPort $udpPort -ErrorAction SilentlyContinue) { throw "UDP $udpPort is already in use." }
+    $lock = [IO.File]::Open("$PidFile.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        $existingDedicated = Get-DedicatedServerProcess -Port $ServerPort
+        if ($existingDedicated) {
+            $existingRecord = Get-DedicatedRecord
+            Write-Host "Dedicated session: $(Get-SessionId $existingRecord)"
+            Write-HostPorts $existingRecord
+            Write-Host "Dedicated server already running. PID: $($existingDedicated.Id)"
+            Write-Host "Listening on UDP 0.0.0.0:$ServerPort"
+            Write-Host 'Use Join in the room panel to play on this computer.'
+            exit 0
+        }
+        Assert-NoInitialGameProcess 'dedicated server' -Port $ServerPort -AllowCleanup $CleanupOrphans.IsPresent
+        Ensure-BfiiVivoxRuntime -GamePath $GamePath -ModulePath $ModulePath
+    } finally {
+        $lock.Dispose()
     }
-    $tcpPorts = @($ServerInterfacePort)
-    if ($env:KYBER_SERVER_MOD_SYNC_ENABLED -eq '1') { $tcpPorts += 26212 }
-    foreach ($tcpPort in $tcpPorts) {
-        if (Get-NetTCPConnection -State Listen -LocalPort $tcpPort -ErrorAction SilentlyContinue) { throw "TCP $tcpPort is already in use." }
-    }
-    Ensure-BfiiVivoxRuntime -GamePath $GamePath -ModulePath $ModulePath
 } elseif ($Action -eq 'Join') {
     Assert-NoInitialGameProcess 'player client' -Port $ServerPort -AllowCleanup $CleanupOrphans.IsPresent
 }
@@ -1077,39 +1192,81 @@ if ($Action -eq 'Host') {
     [Environment]::SetEnvironmentVariable('KYBER_DEDICATED_CREDENTIALS', $null, 'Process')
     [Environment]::SetEnvironmentVariable('KYBER_BFII_HOST_CREDENTIALS', $null, 'Process')
     [Environment]::SetEnvironmentVariable('MAXIMA_CREDENTIALS', $null, 'Process')
-    if (Test-Path -LiteralPath $PidFile) {
-        $prior = Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $server = $null
+    $ExpectedSession = ''
+    $lock = [IO.File]::Open("$PidFile.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        $prior = Get-DedicatedRecord
         if ($prior.port -and @(Get-OwnedDedicatedProcesses -Port $prior.port).Count) {
             throw "A dedicated session already exists on port $($prior.port)."
         }
-    }
-    if ($env:KYBER_CANCEL_FILE -and (Test-Path -LiteralPath $env:KYBER_CANCEL_FILE)) { exit 2 }
-    $server = Start-DedicatedServerProcess -Arguments $serverArguments -LogPrefix 'host_server'
-    try {
-        Write-DedicatedPidMarker -Process $server.Process -Port $ServerPort
+        if ($prior) { Remove-DedicatedRecord $prior }
+        if ($env:KYBER_CANCEL_FILE -and (Test-Path -LiteralPath $env:KYBER_CANCEL_FILE)) { exit 2 }
+        $ServerPort = Select-HostPort -Preferred $ServerPort -Udp
+        $discoveryPort = Select-HostPort -Udp -Pool @(25249,25248,25247,25246) -Exclude $ServerPort
+        $ServerInterfacePort = Select-HostPort -Preferred $ServerInterfacePort -Exclude $ClientInterfacePort
+        $env:KYBER_LAN_DISCOVERY_PORT = "$discoveryPort"
+        $syncPort = 0
+        if ($env:KYBER_SERVER_MOD_SYNC_ENABLED -eq '1') {
+            $syncPort = Select-HostPort -Preferred 26212 -Exclude $ServerInterfacePort
+            $env:KYBER_MOD_SYNC_PORT = "$syncPort"
+        }
+        $serverArguments = Build-ServerArguments
+        $server = Start-DedicatedServerProcess -Arguments $serverArguments -LogPrefix 'host_server'
+        $record = [ordered]@{
+            schema = 'kyber_dedicated_pid_v2'
+            cli = [ordered]@{
+                Id = $server.Process.Id
+                ProcessName = [IO.Path]::GetFileNameWithoutExtension($CliExe)
+                ExecutablePath = $CliExe
+                StartTimeUtc = $server.Process.StartTime.ToUniversalTime().ToString('o')
+            }
+            game = $null
+            gamePath = Join-Path (Split-Path -Parent $GamePath) 'kyber_starwarsbattlefrontii.exe'
+            stdout = $server.Stdout
+            port = $ServerPort
+            interfacePort = $ServerInterfacePort
+            discoveryPort = $discoveryPort
+            modSyncPort = $syncPort
+            modSync = ($env:KYBER_SERVER_MOD_SYNC_ENABLED -eq '1')
+        }
+        Write-DedicatedPidMarker $record
+        $ExpectedSession = Get-SessionId $record
+        Write-HostPorts $record
+        Write-Host "Dedicated session created: $ExpectedSession"
         Set-Content -LiteralPath $LatestStdoutPath -Value $server.Stdout -Encoding UTF8
         Set-Content -LiteralPath $LatestStderrPath -Value $server.Stderr -Encoding UTF8
         Wait-ForDedicatedReady `
             -Process $server.Process `
+            -Record $record `
             -StdoutPath $server.Stdout `
             -StderrPath $server.Stderr `
             -TimeoutSeconds $ReadyTimeoutSeconds `
             -StallTimeoutSeconds $LogStallTimeoutSeconds
+        $joinAddresses = @(Get-HostJoinAddresses)
+        $activeGame = Get-DedicatedServerProcess $ServerPort
+        if (!$activeGame) { throw 'Game stopped before startup completed.' }
+        Ensure-LanRule $activeGame.Path UDP $ServerPort
+        Ensure-LanRule $activeGame.Path UDP $discoveryPort
+        if ($syncPort) { Ensure-LanRule $CliExe TCP $syncPort }
     } catch {
         $reason = $_.Exception.Message
-        Stop-StartupProcesses -HelperProcess $server.Process -Port $ServerPort
         [Console]::Error.WriteLine("HOST_ERROR: $reason")
+        if ($server) {
+            if (!$server.Process.HasExited) {
+                $server.Process.Kill()
+                if (!$server.Process.WaitForExit(5000)) { throw 'Dedicated CLI did not terminate.' }
+            }
+            if ($ExpectedSession -and !(Stop-DedicatedServer -Port $ServerPort)) {
+                throw 'Dedicated startup cleanup failed.'
+            }
+        }
         exit 1
+    } finally {
+        $lock.Dispose()
     }
 
-    $joinAddresses = @(Get-HostJoinAddresses)
-    $activeGame = Get-DedicatedServerProcess $ServerPort
-    if (!$activeGame) { throw 'Game stopped before startup completed.' }
-    Ensure-LanRule $activeGame.Path UDP $ServerPort
-    Ensure-LanRule $activeGame.Path UDP 25249
-    if ($env:KYBER_SERVER_MOD_SYNC_ENABLED -eq '1') { Ensure-LanRule $CliExe TCP 26212 }
     Write-Host "Dedicated server ready. PID: $($activeGame.Id)"
-    Write-Host "Interface port: $ServerInterfacePort"
     foreach ($address in $joinAddresses) {
         Write-Host "Join address: $address`:$ServerPort"
     }

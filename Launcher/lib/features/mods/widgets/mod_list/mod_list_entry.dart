@@ -302,17 +302,13 @@ class ModListEntry extends StatelessWidget {
                           child: CustomSvgButton(
                             path: Assets.icons.kblCollection.path,
                             onPressed:
-                                (state.editing &&
-                                    context
-                                        .read<CollectionEditorCubit>()
-                                        .containsMod(mod))
+                                state.selectedCollection == null ||
+                                    (state.editing &&
+                                        context
+                                            .read<CollectionEditorCubit>()
+                                            .containsMod(mod))
                                 ? null
                                 : () async {
-                                    if (!state.editing &&
-                                        state.selectedCollection == null) {
-                                      return;
-                                    }
-
                                     if (state.selectedCollection != null &&
                                         !state.editing) {
                                       context

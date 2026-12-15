@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'dart:async';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -12,6 +13,7 @@ class HostStartProgressDialog extends StatefulWidget {
     required this.onStart,
     this.onConfigure,
     this.onCleanup,
+    this.needsCleanup,
     this.onCancel,
     super.key,
   });
@@ -21,6 +23,7 @@ class HostStartProgressDialog extends StatefulWidget {
   final Future<bool> Function()? onConfigure;
   final Future<void> Function(HostStartProgressSink progress)? onCleanup;
   final Future<void> Function()? onCancel;
+  final bool Function()? needsCleanup;
 
   @override
   State<HostStartProgressDialog> createState() =>
@@ -35,6 +38,7 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
   bool _configuring = false;
   bool _cleaning = false;
   bool _cancelling = false;
+  bool _cleaned = false;
 
   @override
   void initState() {
@@ -53,6 +57,7 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
       _running = true;
       if (retry) {
         _details = false;
+        _cleaned = false;
         _events.clear();
       }
     });
@@ -165,6 +170,7 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
     );
     try {
       await onCleanup(_add);
+      _cleaned = true;
       _add(
         HostStartProgressEvent(
           messageKey: 'host.progress.cleanupCompleted',
@@ -195,9 +201,17 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
     setState(() => _cancelling = true);
     try {
       await onCancel();
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
+      if (mounted) Navigator.of(context).pop();
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _cancelling = false);
+      _add(
+        HostStartProgressEvent(
+          messageKey: 'host.progress.cleanupFailedWithMessage',
+          params: {'message': error},
+          status: HostStartProgressStatus.error,
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() => _cancelling = false);
@@ -222,10 +236,12 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
         .map((e) => e.resolve(context))
         .join('\n')
         .toLowerCase();
-    final hint = hostFailureHint(problems);
+    final hint = widget.needsCleanup?.call() == true
+        ? 'failure.stop'
+        : hostFailureHint(problems);
     return KyberContentDialog(
       decorativeTitle: false,
-      title: Text(
+      title: KyberStatusText(
         l10n.text(
           failed
               ? 'room.failed'
@@ -242,7 +258,7 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (failed)
-            Text(l10n.text(hint))
+            Text(l10n.text(_cleaned ? 'host.progress.cleanupCompleted' : hint))
           else if (completed)
             Text(l10n.text('room.next'))
           else ...[
@@ -250,7 +266,7 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
               l10n.text(_cancelling ? 'host.progress.cancelling' : 'room.wait'),
             ),
             const SizedBox(height: 14),
-            const ProgressBar(),
+            const KyberProgressTrack(),
           ],
           const SizedBox(height: 12),
           HyperlinkButton(
@@ -259,22 +275,25 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
           ),
           if (_details)
             Expanded(
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: .34),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: .14),
+              child: KyberEntrance(
+                offset: const Offset(0, -8),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: .34),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: .14),
+                    ),
+                    borderRadius: BorderRadius.circular(6),
                   ),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: ListView.builder(
-                  controller: _scrollController,
-                  itemCount: _events.length,
-                  itemBuilder: (context, index) {
-                    return _ProgressEventRow(event: _events[index]);
-                  },
+                  child: ListView.builder(
+                    controller: _scrollController,
+                    itemCount: _events.length,
+                    itemBuilder: (context, index) {
+                      return _ProgressEventRow(event: _events[index]);
+                    },
+                  ),
                 ),
               ),
             ),
@@ -319,20 +338,19 @@ class _HostStartProgressDialogState extends State<HostStartProgressDialog> {
             text: l10n.text('host.progress.changeDedicatedConfig'),
             onPressed: _configuring || _cleaning ? null : _changeConfiguration,
           ),
-        if (widget.onCleanup != null &&
-            const {
-              'room.closeGame',
-              'failure.startTimeout',
-              'room.exit',
-            }.contains(hint))
+        if (widget.onCleanup != null && widget.needsCleanup?.call() == true)
           KyberButton(
             text: l10n.text('host.progress.cleanupOrphans'),
             onPressed: _configuring || _cleaning ? null : _cleanupOrphans,
           ),
-        KyberButton(
-          text: l10n.text('host.progress.retry'),
-          onPressed: _configuring || _cleaning ? null : () => _run(retry: true),
-        ),
+        if (widget.needsCleanup?.call() != true)
+          KyberButton(
+            tone: KyberButtonTone.primary,
+            text: l10n.text('host.progress.retry'),
+            onPressed: _configuring || _cleaning
+                ? null
+                : () => _run(retry: true),
+          ),
         KyberButton(
           text: l10n.text('common.close'),
           onPressed: _configuring || _cleaning

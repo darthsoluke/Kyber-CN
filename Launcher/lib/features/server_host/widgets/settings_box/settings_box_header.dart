@@ -146,6 +146,23 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
   ) {
     final l10n = context.l10n;
     final status = _dedicatedHostService.state.status;
+    if (_dedicatedHostService.needsCleanup) {
+      return KyberButton(
+        text: l10n.text('host.progress.cleanupOrphans'),
+        onPressed: () async {
+          try {
+            await _dedicatedHostService.cleanupOrphans();
+            NotificationService.info(
+              message: l10n.text('host.progress.cleanupCompleted'),
+            );
+          } on Object catch (error) {
+            NotificationService.error(
+              message: FailureArea.stop.describe(error),
+            );
+          }
+        },
+      );
+    }
     if (state.localControl) {
       return _LocalControlStatusChip(
         text: l10n.text('host.localControl.connected'),
@@ -165,6 +182,7 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
     }
 
     return KyberButton(
+      tone: KyberButtonTone.primary,
       text: _buttonText(context, state, status),
       onPressed: _starting || status == ExternalDedicatedHostStatus.starting
           ? null
@@ -288,6 +306,7 @@ class _SettingsBoxHeaderState extends State<SettingsBoxHeader> {
           onConfigure: externalDedicatedLaunch
               ? () => _openDedicatedHostSetup(context)
               : null,
+          needsCleanup: () => _dedicatedHostService.needsCleanup,
           onCleanup: externalDedicatedLaunch
               ? (progress) => sl
                     .get<ExternalDedicatedHostService>()

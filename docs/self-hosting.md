@@ -7,20 +7,36 @@ Start the room in the Launcher. Choose Join on this PC to start a separate playe
 | Service | Transport | Scope |
 | --- | --- | --- |
 | Gameplay | UDP, configurable (default 25200) | Players |
-| Room metadata | UDP 25249 | Discovery and direct join |
-| Optional Mod downloads | TCP 26212 | Players with a download address |
-| Control | TCP 19103 | Loopback only; never publish |
+| Room metadata | UDP 25249, then 25248/25247/25246 | Discovery and direct join |
+| Optional Mod downloads | TCP, preferred 26212 | Players with a download address |
+| Control | TCP, preferred 19103 | Loopback only; never publish |
 
 A SakuraFRP invitation uses two tunnels. The game uses UDP. The other tunnel carries UDP discovery or, on supported non-mainland nodes with Mod sharing, HTTP room metadata and downloads. Keep the entire invitation intact. Ports need not be adjacent or match the local ports. A tunnel marked online is not proof of an end-to-end join: verify from another network.
+
+### Offloading mod downloads
+
+Enable room mod distribution before starting. Export the package from the running host and keep SakuraFRP mod transfer off. The default two UDP tunnels still carry gameplay and room information, including the manifest digest. The export is local; KyberCN does not upload mods.
+
+Serve the exact export on a separate HTTPS origin, for example:
+
+```text
+https://downloads.example.org/pack/manifest.json
+https://downloads.example.org/pack/mods/0/<filename>
+https://downloads.example.org/pack/mods/1/<filename>
+```
+
+Keep the original manifest bytes, file names and numbered directories. Use static file URLs, not a cloud-drive preview, login page or expiring query string. Support GET and byte ranges for downloads. Verify the directory URL in the public invite dialog. The full invitation includes `#mods=https://downloads.example.org/pack/manifest.json`. Clients confirm the origin and check the manifest against the room digest, then verify each file with SHA-256. Clients may instead select a local copy of the exported folder. A changed package requires a new export. Only share files you have permission to distribute; room passwords do not restrict access to the download site.
+
+### Local commands
 
 Local status and stop commands, run from the extracted package directory:
 
 ```powershell
-.\dedicated_runtime\scripts\run-dedicated.ps1 -Action Status -ServerPort 25200
-.\dedicated_runtime\scripts\run-dedicated.ps1 -Action Stop -ServerPort 25200
+.\dedicated_runtime\scripts\run-dedicated.ps1 -Action Status
+.\dedicated_runtime\scripts\run-dedicated.ps1 -Action Stop
 ```
 
-Use the configured game port for both commands. The launcher and server must use matching runtime components. Do not distribute game files, logs, access keys or saved user profiles.
+Without a port argument both commands use the recorded session. The requested game port is preferred, not guaranteed. Use the lobby address or the exact invite shown after startup. The launcher and server must use matching runtime components. Do not distribute game files, logs, access keys or saved user profiles.
 
 ## 2. Self-hosted API and proxy
 

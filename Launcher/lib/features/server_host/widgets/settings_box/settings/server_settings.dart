@@ -1,4 +1,8 @@
-import 'package:kyber_launcher/core/services/app_settings.dart';
+import 'dart:io';
+import 'package:kyber_launcher/features/server_browser/dialogs/join_server_dialog.dart';
+import 'package:kyber_launcher/features/kyber/services/server_join_collection_service.dart';
+import 'package:file_selector/file_selector.dart' show getDirectoryPath;
+import 'package:kyber_launcher/features/server_browser/services/mod_package_service.dart';
 import 'package:kyber_launcher/features/kyber/helper/kyber_server_helper.dart';
 import 'package:kyber_launcher/features/server_browser/services/lan_server_discovery_service.dart';
 import 'package:kyber_launcher/features/server_browser/services/direct_mod_sync_service.dart';
@@ -245,6 +249,7 @@ class BfiiHostControlPanel extends StatelessWidget {
                           const SizedBox(width: 8),
                         ],
                         KyberButton(
+                          tone: KyberButtonTone.danger,
                           text: l10n.text('host.dedicatedControl.stop'),
                           onPressed: () async {
                             try {
@@ -352,6 +357,37 @@ class _ExternalBfiiHostControlPanel extends StatelessWidget {
                   onPressed: canStop
                       ? () async {
                           try {
+                            final session = service.state.startedAt;
+                            final confirm = await showKyberDialog<bool>(
+                              context: context,
+                              builder: (dialog) => KyberContentDialog(
+                                title: Text(l10n.text('motion.stopTitle')),
+                                constraints: const BoxConstraints(
+                                  maxWidth: 530,
+                                  maxHeight: 285,
+                                ),
+                                content: Text(l10n.text('motion.stopBody')),
+                                actions: [
+                                  KyberButton(
+                                    text: l10n.text('common.cancel'),
+                                    onPressed: () =>
+                                        Navigator.pop(dialog, false),
+                                  ),
+                                  KyberButton(
+                                    tone: KyberButtonTone.danger,
+                                    text: l10n.text(
+                                      'host.dedicatedControl.stop',
+                                    ),
+                                    onPressed: () =>
+                                        Navigator.pop(dialog, true),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (confirm != true ||
+                                !context.mounted ||
+                                service.state.startedAt != session)
+                              return;
                             await service.stop();
                             if (context.mounted) {
                               context.read<ModerationCubit>().unloadServer();
@@ -415,19 +451,77 @@ class _ExternalDedicatedServerMetadata extends StatefulWidget {
 
 class _RoomAddresses extends State<_ExternalDedicatedServerMetadata> {
   bool joining = false;
+  bool exporting = false;
+  int exported = 0;
+  int totalFiles = 0;
 
-  Future<void> _joinOwnRoom() async {
+  Future<void> _exportMods() async {
+    final state = widget.state;
+    if (exporting || !state.isRunning) return;
+    bool active() =>
+        mounted &&
+        widget.state.isRunning &&
+        widget.state.startedAt == state.startedAt;
+    setState(() {
+      exporting = true;
+      exported = totalFiles = 0;
+    });
+    try {
+      final path = await getDirectoryPath();
+      if (path == null || !active()) return;
+      final room = await LanServerDiscoveryService().discoverEndpoint(
+        host: '127.0.0.1',
+        expectedGamePort: state.port!,
+        metadataPort: state.discoveryPort,
+        timeout: const Duration(milliseconds: 900),
+      );
+      if (!active()) return;
+      final output =
+          await ModPackageService(
+            DirectModSyncService(),
+            ModService.getBasePathAsDir(),
+          ).exportRoom(
+            room,
+            Directory(path),
+            active: active,
+            progress: (count, total) {
+              if (active())
+                setState(() {
+                  exported = count;
+                  totalFiles = total;
+                });
+            },
+          );
+      if (active())
+        NotificationService.success(
+          message: context.l10n.text(
+            'pack.exported',
+            params: {'path': output.path},
+          ),
+        );
+    } on Object catch (error) {
+      if (active())
+        NotificationService.error(message: FailureArea.modSync.describe(error));
+    } finally {
+      if (mounted) setState(() => exporting = false);
+    }
+  }
+
+  Future<void> _joinOwnRoom({required bool public}) async {
     if (joining || !widget.state.isRunning) return;
     final session = widget.state.startedAt;
     setState(() => joining = true);
     try {
-      final sharing = sl.get<ExternalDedicatedHostService>().sharing;
-      final endpoint = sharing.endpoint;
+      final host = sl.get<ExternalDedicatedHostService>();
+      final sharing = host.sharing;
+      final endpoint = public ? sharing.endpoint : null;
+      if (public && endpoint == null) return;
       final discovery = LanServerDiscoveryService();
       final room = endpoint == null
           ? await discovery.discoverEndpoint(
               host: '127.0.0.1',
               expectedGamePort: widget.state.port!,
+              metadataPort: widget.state.discoveryPort,
               timeout: const Duration(milliseconds: 900),
             )
           : await discovery.discoverExternalEndpoint(
@@ -437,21 +531,41 @@ class _RoomAddresses extends State<_ExternalDedicatedServerMetadata> {
               source: endpoint.httpMetadata ? 'invite_http' : 'invite',
               publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
             );
-      if (endpoint?.modSyncPort != null) {
-        await DirectModSyncService().fetchManifest(room);
-      }
+      bool current() =>
+          mounted &&
+          widget.state.isRunning &&
+          widget.state.startedAt == session &&
+          (!public ||
+              sharing.endpoint?.toEndpointLine() == endpoint?.toEndpointLine());
       await sl.isReady<ModService>();
-      if (!mounted ||
-          !widget.state.isRunning ||
-          sharing.endpoint != endpoint ||
-          session != widget.state.startedAt)
+      if (!mounted) return;
+      if (!current()) {
+        NotificationService.error(message: context.l10n.text('room.changed'));
         return;
+      }
+      final selection = await showKyberDialog<JoinDialogResult>(
+        context: context,
+        builder: (_) => CosmeticModsDialog(
+          server: room,
+          skipPasswordCheck: true,
+          ownRoom: true,
+        ),
+      );
+      if (selection == null || !mounted) return;
+      if (!current()) {
+        NotificationService.error(message: context.l10n.text('room.changed'));
+        return;
+      }
+      final loadout = ServerJoinCollectionService().ownLoadout(
+        server: room,
+        host: widget.state.hostCollection,
+        personal: selection.collection,
+      );
       await KyberServerHelper.joinServer(
         room,
-        selectedCollection: widget.state.hostCollection,
-        password: room.requiresPassword
-            ? Preferences.hostServer.password
-            : null,
+        selectedCollection: loadout,
+        spectator: selection.spectator,
+        password: room.requiresPassword ? host.roomPassword : null,
       );
     } on Object catch (error) {
       if (mounted)
@@ -474,26 +588,36 @@ class _RoomAddresses extends State<_ExternalDedicatedServerMetadata> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ListenableBuilder(
-          listenable: Listenable.merge([
-            sl.get<MaximaInstanceService>(),
-            sharing,
-          ]),
+          listenable: sharing,
           builder: (context, _) {
-            final playing =
-                sl.get<MaximaInstanceService>().clientInstance != null;
-            return KyberButton(
-              text: l10n.text(
-                playing
-                    ? 'room.playerActive'
-                    : joining
-                    ? 'room.joining'
-                    : sharing.endpoint != null
-                    ? 'room.joinPublic'
-                    : 'room.joinSelf',
-              ),
-              onPressed: !state.isRunning || joining || playing || sharing.busy
-                  ? null
-                  : _joinOwnRoom,
+            final enabled = state.isRunning && !joining;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (sharing.endpoint != null) ...[
+                  KyberButton(
+                    tone: KyberButtonTone.primary,
+                    text: l10n.text('room.joinPublic'),
+                    onPressed: enabled
+                        ? () => _joinOwnRoom(public: true)
+                        : null,
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                KyberButton(
+                  tone: sharing.endpoint == null
+                      ? KyberButtonTone.primary
+                      : KyberButtonTone.secondary,
+                  text: l10n.text(
+                    joining
+                        ? 'room.joining'
+                        : sharing.endpoint == null
+                        ? 'room.joinSelf'
+                        : 'room.joinLocal',
+                  ),
+                  onPressed: enabled ? () => _joinOwnRoom(public: false) : null,
+                ),
+              ],
             );
           },
         ),
@@ -515,10 +639,31 @@ class _RoomAddresses extends State<_ExternalDedicatedServerMetadata> {
           },
         ),
         const SizedBox(height: 8),
+        if (state.modSyncEnabled) ...[
+          KyberButton(
+            text: exporting
+                ? l10n.text(
+                    'pack.exporting',
+                    params: {'done': exported, 'total': totalFiles},
+                  )
+                : l10n.text('pack.export'),
+            onPressed: !state.isRunning || exporting ? null : _exportMods,
+          ),
+          if (exporting)
+            ProgressBar(
+              value: totalFiles == 0 ? null : 100 * exported / totalFiles,
+            ),
+          const SizedBox(height: 8),
+        ],
         Text(
           l10n.text('host.dedicatedControl.joinAddresses'),
           style: FluentTheme.of(context).typography.bodyStrong,
         ),
+        if (sl.get<ExternalDedicatedHostService>().lanRuleUnconfirmed)
+          Text(
+            l10n.text('room.lanPermission'),
+            style: FluentTheme.of(context).typography.caption,
+          ),
         const SizedBox(height: 6),
         FutureBuilder<List<DedicatedServerJoinAddress>>(
           future: addressesFuture,

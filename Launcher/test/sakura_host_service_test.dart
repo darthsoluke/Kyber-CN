@@ -96,20 +96,20 @@ void main() {
       final plan = SakuraHostPlan(node: node, gamePort: 26789, mods: true);
       rows.add({'id': 9, 'name': 'occupied', 'node': 3, 'type': 'udp'});
       await expectLater(
-        service.provision(plan, create: true),
+        service.prepare(plan),
         throwsA(isA<SakuraFrpApiException>()),
       );
       expect(posts, isEmpty);
       rows.clear();
-      expect(await service.provision(plan, create: true), isNull);
-      expect(await service.provision(plan, create: true), isNull);
+      expect(await service.prepare(plan), [1, 2]);
+      expect(await service.prepare(plan), [1, 2]);
       expect(posts, [26789, 26212]);
       rows.removeLast();
-      expect(await service.provision(plan, create: true), isNull);
+      final ids = await service.prepare(plan);
       for (final row in rows) {
         row['online'] = true;
       }
-      final result = await service.provision(plan, create: false);
+      final result = plan.onlineEndpoint(await api.listTunnels(), ids!);
       expect(posts, [26789, 26212, 26212]);
       expect(result!.toEndpointLine(), 'kyber://game.example:35999->30123');
       final parsed = SakuraFrpDiscoveryService.parseInvite(

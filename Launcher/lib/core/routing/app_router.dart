@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'package:fluent_ui/fluent_ui.dart' hide Feedback;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -59,7 +60,7 @@ void onUriChanged(Uri uri) {
 }
 
 int _getRouterIndex(Uri? uri) {
-  switch (uri?.toString()) {
+  switch (uri?.path) {
     case '/home':
       return 0;
     case '/server_host':
@@ -76,7 +77,9 @@ int _getRouterIndex(Uri? uri) {
 }
 
 bool _isLanRoute(String path) {
-  return path == '/home' ||
+  return path == '/settings' ||
+      path.startsWith('/settings/') ||
+      path == '/home' ||
       path == '/server_host' ||
       path == '/ingame' ||
       path == '/mods' ||
@@ -89,111 +92,47 @@ Page<void> buildCustomSubPage({
   required LocalKey pageKey,
   required Widget child,
   required GoRouterState state,
-}) {
-  return CustomTransitionPage<void>(
-    key: pageKey,
-    child: child,
-    name: state.name,
-    reverseTransitionDuration: const Duration(milliseconds: 150),
-    transitionDuration: const Duration(milliseconds: 150),
-    transitionsBuilder: (context, animation, secondaryAnimation, child) =>
-        FadeTransition(
-          opacity: Tween<double>(begin: 0, end: 1).animate(animation),
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.98, end: 1).animate(animation),
-            child: Builder(
-              builder: (_) {
-                var show = true;
-
-                if (state.matchedLocation !=
-                    router
-                        .routerDelegate
-                        .currentConfiguration
-                        .last
-                        .matchedLocation
-                        .split('?')
-                        .first) {
-                  show = false;
-                }
-
-                return Opacity(
-                  opacity: show ? 1 : 0,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                    ).copyWith(bottom: 20),
-                    child: child,
-                  ),
-                );
-              },
-            ),
-          ),
-        ),
-  );
-}
+}) => _page(state, child, pageKey, detail: true);
 
 Page<void> buildCustomPage({
   required Widget child,
   required GoRouterState state,
+}) => _page(state, child, state.pageKey);
+
+Page<void> _page(
+  GoRouterState state,
+  Widget child,
+  LocalKey key, {
+  bool detail = false,
 }) {
-  return CustomTransitionPage(
-    child: child,
-    key: state.pageKey,
+  final direction =
+      _getRouterIndex(_previousUris.firstOrNull) > _getRouterIndex(state.uri)
+      ? -1.0
+      : 1.0;
+  return CustomTransitionPage<void>(
+    key: key,
     name: state.name,
-    reverseTransitionDuration: Duration.zero,
-    transitionDuration: const Duration(milliseconds: 200),
-    transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      final previousRouterIndex = _getRouterIndex(_previousUris.firstOrNull);
-      final currentRouterIndex = _getRouterIndex(state.uri);
-
-      if (state.path !=
-          router.routerDelegate.currentConfiguration.last.matchedLocation
-              .split('?')
-              .first) {
-        if ('/'
-                .allMatches(
-                  router
-                      .routerDelegate
-                      .currentConfiguration
-                      .last
-                      .matchedLocation
-                      .split('?')
-                      .first,
-                )
-                .length >
-            1) {
-          return Opacity(opacity: 0, child: child);
-        }
-
-        return const SizedBox();
-      }
-
-      const offset = 0.03;
-      return FadeTransition(
-        opacity: Tween<double>(begin: 0, end: 1).animate(
-          CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-        ),
-        child: SlideTransition(
-          position:
-              Tween<Offset>(
-                begin: Offset(
-                  previousRouterIndex > currentRouterIndex
-                      ? offset
-                      : 0 - offset,
-                  0,
-                ),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(
-                  parent: animation,
-                  curve: Curves.fastOutSlowIn,
-                ),
-              ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 20,
-            ).copyWith(bottom: 20),
-            child: child,
+    transitionDuration: KyberMotion.panel,
+    reverseTransitionDuration: KyberMotion.response,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+      child: child,
+    ),
+    transitionsBuilder: (context, animation, secondary, content) {
+      return Offstage(
+        offstage: secondary.isCompleted,
+        child: IgnorePointer(
+          ignoring: !secondary.isDismissed,
+          child: Opacity(
+            opacity: KyberMotion.reduced(context)
+                ? (secondary.isDismissed ? 1 : 0)
+                : 1 - secondary.value,
+            child: KyberMotion.reveal(
+              context,
+              animation,
+              content,
+              offset: detail ? const Offset(0, 12) : Offset(direction * 22, 0),
+            ),
           ),
         ),
       );
@@ -247,22 +186,6 @@ final router = GoRouter(
     );
   },
   routes: [
-    GoRoute(
-      path: '/mode',
-      name: 'mode',
-      pageBuilder: (context, state) => CustomTransitionPage(
-        key: state.pageKey,
-        name: state.name,
-        child: const LauncherModeScreen(),
-        transitionDuration: const Duration(milliseconds: 180),
-        reverseTransitionDuration: const Duration(milliseconds: 120),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) =>
-            FadeTransition(
-              opacity: animation,
-              child: child,
-            ),
-      ),
-    ),
     ShellRoute(
       navigatorKey: shellNavigatorKey,
       builder: (context, state, child) {
@@ -273,6 +196,14 @@ final router = GoRouter(
         );
       },
       routes: [
+        GoRoute(
+          path: '/mode',
+          name: 'mode',
+          pageBuilder: (_, state) => NoTransitionPage<void>(
+            key: state.pageKey,
+            child: const LauncherModeScreen(),
+          ),
+        ),
         GoRoute(
           path: '/',
           redirect: (context, state) => '/home',
@@ -425,9 +356,10 @@ final router = GoRouter(
         GoRoute(
           path: '/mods',
           name: 'mods',
-          onExit: (context, state) {
-            // TODO(w1121): Check for unsaved changes before leaving.
-            return true;
+          onExit: (_, state) {
+            final page = modsPageKey.currentContext;
+            if (page == null) return true;
+            return confirmCollectionExit(page);
           },
           pageBuilder: (_, state) {
             return buildCustomPage(
@@ -467,7 +399,7 @@ final router = GoRouter(
                     },
                   ),
                 ],
-                child: const ModsPage(),
+                child: ModsPage(key: modsPageKey),
               ),
             );
           },

@@ -54,18 +54,18 @@ class LauncherService extends LauncherCommonServiceBase {
 
   @override
   Future<Empty> onServerJoined(ServiceCall call, Empty request) {
-    navigatorKey.currentContext!.read<KyberStatusCubit>()
-      ..joined = true
-      ..onTick();
+    final status = navigatorKey.currentContext!.read<KyberStatusCubit>();
+    status.joinSignal.onJoined();
+    status.onTick();
     Logger.root.info('Server joined notification received');
     return Future.value(Empty());
   }
 
   @override
   Future<Empty> onServerLeft(ServiceCall call, Empty request) {
-    navigatorKey.currentContext!.read<KyberStatusCubit>()
-      ..joined = false
-      ..onTick();
+    final status = navigatorKey.currentContext!.read<KyberStatusCubit>();
+    status.joinSignal.onLeft();
+    status.onTick();
     Logger.root.info('Server left notification received');
     return Future.value(Empty());
   }

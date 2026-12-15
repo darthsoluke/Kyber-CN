@@ -6,6 +6,7 @@
 #include <Hook/HookManager.h>
 #include <Base/Log.h>
 #include <Utilities/MemoryUtils.h>
+#include <Utilities/PlatformUtils.h>
 #include <SDK/TypeInfo.h>
 #include <SDK/SDK.h>
 #include <SDK/Funcs.h>
@@ -51,7 +52,13 @@ void Client::HandleClientServerJoin(NetworkCreatePlayerMessage* message)
 
     if (!g_program->m_server->m_onlineMode)
     {
-        KYBER_LOG(Info, "LAN_STAGE[client.auth.skip] reason=offline_lan_mode player=" << message->playerName);
+        const auto name = PlatformUtils::GetEnv("KYBER_LAN_PLAYER_NAME", "");
+        if (!name.empty() && name.size() < sizeof(OnlineId::m_id) && name.find_first_of("\r\n") == std::string::npos)
+        {
+            message->playerName = StringUtils::CopyWithArena(name);
+        }
+        message->isSpectator = m_spectator;
+        KYBER_LOG(Info, "LAN_STAGE[client.auth.skip] reason=offline_lan_mode");
         return;
     }
 

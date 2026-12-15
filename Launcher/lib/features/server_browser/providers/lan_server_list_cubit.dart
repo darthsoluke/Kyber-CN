@@ -1,9 +1,10 @@
-import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/routing/app_router.dart';
+import 'package:kyber_launcher/core/services/user_failure.dart';
+import 'package:kyber_launcher/features/server_browser/helpers/lan_server_helper.dart';
 import 'package:kyber_launcher/features/server_browser/models/server_filter.dart';
 import 'package:kyber_launcher/features/server_browser/models/server_list_state.dart';
 import 'package:kyber_launcher/features/server_browser/services/lan_server_discovery_service.dart';
@@ -45,6 +46,9 @@ class LanServerListCubit extends Cubit<ServerListState> {
   late Timer _updateTimer;
   Future<void>? _loadOperation;
   Timer? _queryProbeTimer;
+  _DirectEndpointQuery? _target;
+  Future<void>? _probeOperation;
+  Server? _queryServer;
 
   late ServerFilter filter;
 
@@ -64,15 +68,17 @@ class LanServerListCubit extends Cubit<ServerListState> {
 
   void setQuery(String value) {
     final query = value.trim();
-    final nextFilter = filter.copyWith(query: query.isEmpty ? null : query);
-    if (nextFilter == filter) {
+    if (query == (filter.query ?? '')) {
       return;
     }
 
-    filter = nextFilter;
+    filter = filter.copyWith()..query = query.isEmpty ? null : query;
     _page = 1;
     _queryProbeTimer?.cancel();
-    if (_DirectEndpointQuery.tryParse(query) != null) {
+    _target = _DirectEndpointQuery.tryParse(query);
+    _probeOperation = null;
+    _queryServer = null;
+    if (_target != null) {
       _queryProbeTimer = Timer(
         const Duration(milliseconds: 450),
         () => unawaited(loadServers()),
@@ -110,6 +116,15 @@ class LanServerListCubit extends Cubit<ServerListState> {
   }
 
   Future<void> loadServers() {
+    _queryProbeTimer?.cancel();
+    final target = _target;
+    if (target != null) {
+      return _probeOperation ??= _probe(target);
+    }
+    return _loadLobby();
+  }
+
+  Future<void> _loadLobby() {
     final activeOperation = _loadOperation;
     if (activeOperation != null) {
       return activeOperation;
@@ -134,17 +149,15 @@ class LanServerListCubit extends Cubit<ServerListState> {
 
     try {
       final servers = await _discoveryService.discover();
-      final endpointServer = await _discoverEndpointFromQuery();
       final sakuraServers = await _discoverSakuraServers();
-      final nextServers = [...servers];
-      if (endpointServer != null) {
-        nextServers.add(endpointServer);
-      }
-      nextServers.addAll(sakuraServers);
       if (isClosed) {
         return;
       }
-      _allServers = _mergeServers(nextServers);
+      _allServers = _mergeServers([...servers, ...sakuraServers]);
+      LanServerHelper.rememberAll(
+        _allServers.where((server) => server.id != _queryServer?.id),
+      );
+      if (_target?.invite != null) return;
       _emitFilteredResults();
     } on Object catch (error, stackTrace) {
       if (isClosed) {
@@ -181,13 +194,7 @@ class LanServerListCubit extends Cubit<ServerListState> {
     final acceptedEndpoints = <SakuraFrpEndpoint>[];
     for (final endpoint in endpoints) {
       try {
-        final server = await _discoveryService.discoverExternalEndpoint(
-          host: endpoint.host,
-          metadataPort: endpoint.metadataPort,
-          gamePort: endpoint.gamePort,
-          source: endpoint.source,
-          publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
-        );
+        final server = await _discoveryService.discoverSakuraEndpoint(endpoint);
         servers.add(server);
         acceptedEndpoints.add(endpoint);
         _logger.info(
@@ -215,85 +222,53 @@ class LanServerListCubit extends Cubit<ServerListState> {
     return servers;
   }
 
-  Future<Server?> _discoverEndpointFromQuery() async {
-    final target = _DirectEndpointQuery.tryParse(filter.query);
-    if (target == null) {
-      return null;
-    }
-
-    final storedEndpoints = _sakuraFrpDiscoveryService
-        .resolveStoredEndpointsFor(host: target.host, port: target.port);
-    for (final endpoint in storedEndpoints) {
-      try {
-        final server = await _discoveryService.discoverExternalEndpoint(
-          host: endpoint.host,
-          metadataPort: endpoint.metadataPort,
-          gamePort: endpoint.gamePort,
-          source: endpoint.source,
-          publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
-        );
-        _logger.info(
-          'DIRECT_STAGE[list.query_probe.stored_sakura_accepted] '
-          'queryHost=${target.host} queryPort=${target.port ?? 0} '
-          'metadataPort=${endpoint.metadataPort} gamePort=${endpoint.gamePort} '
-          'serverId=${server.id}',
-        );
-        return server;
-      } on Object catch (error, stackTrace) {
-        _logger
-          ..warning(
-            'DIRECT_STAGE[list.query_probe.stored_sakura_failed] '
-            'queryHost=${target.host} queryPort=${target.port ?? 0} '
-            'metadataPort=${endpoint.metadataPort} '
-            'gamePort=${endpoint.gamePort} '
-            'error=$error',
-          )
-          ..finer(stackTrace.toString());
-      }
-    }
-
+  Future<void> _probe(_DirectEndpointQuery target) async {
+    if (target.invite == null) unawaited(_loadLobby());
     try {
-      final server = await _discoveryService.discoverPublicAddress(
-        host: target.host,
-        gamePort: target.port,
+      final server = await LanServerHelper.discoverAddress(
+        address: target.host,
+        port: target.port,
+        invite: target.invite,
+        discoveryService: _discoveryService,
+        sakuraFrpDiscoveryService: _sakuraFrpDiscoveryService,
       );
-
-      _logger.info(
-        'DIRECT_STAGE[list.query_probe.accepted] '
-        'host=${target.host} requestedPort=${target.port ?? 0} '
-        'serverId=${server.id} serverIp=${server.ip} serverPort=${server.port}',
-      );
-      return server;
+      if (isClosed || target != _target) return;
+      _queryServer = server;
+      LanServerHelper.remember(server);
+      _emitFilteredResults();
     } on Object catch (error, stackTrace) {
+      if (isClosed || target != _target) return;
+      if (target.invite != null) {
+        _queryServer = null;
+        emit(ServerListError(FailureArea.discovery.describe(error)));
+      }
       _logger
         ..warning(
           'DIRECT_STAGE[list.query_probe.failed] '
           'host=${target.host} port=${target.port ?? 0} error=$error',
         )
         ..finer(stackTrace.toString());
-      return null;
+    } finally {
+      if (target == _target) _probeOperation = null;
     }
   }
 
   void _emitFilteredResults() {
-    final filtered = _allServers.where((server) {
-      final query = filter.query;
-      if (query == null || query.isEmpty) {
-        return true;
-      }
-
-      final normalized = query.toLowerCase();
-      final endpointQuery = _DirectEndpointQuery.tryParse(query);
-      if (endpointQuery != null &&
-          server.ip.toLowerCase() == endpointQuery.host.toLowerCase() &&
-          (endpointQuery.port == null || server.port == endpointQuery.port)) {
-        return true;
-      }
-
-      return server.name.toLowerCase().contains(normalized) ||
-          server.creator.toLowerCase().contains(normalized) ||
-          server.ip.toLowerCase().contains(normalized);
-    }).toList();
+    final normalized = filter.query?.toLowerCase() ?? '';
+    final target = _target;
+    final result = _queryServer;
+    final filtered = <Server>[
+      if (result != null) result,
+      if (target?.invite == null)
+        for (final server in _allServers)
+          if (server.id != result?.id &&
+              (normalized.isEmpty ||
+                  target?.matches(server) == true ||
+                  server.name.toLowerCase().contains(normalized) ||
+                  server.creator.toLowerCase().contains(normalized) ||
+                  server.ip.toLowerCase().contains(normalized)))
+            server,
+    ];
 
     final pages = (filtered.length / _pageLimit).ceil();
     if (_page > pages && pages > 0) {
@@ -327,14 +302,27 @@ class _DirectEndpointQuery {
   const _DirectEndpointQuery({
     required this.host,
     required this.port,
+    this.invite,
   });
 
   final String host;
   final int? port;
+  final SakuraFrpEndpoint? invite;
 
-  static _DirectEndpointQuery? tryParse(String? value) {
-    final query = value?.trim() ?? '';
-    if (query.isEmpty || query.contains(RegExp(r'\s'))) {
+  bool matches(Server server) =>
+      server.ip.toLowerCase() == host.toLowerCase() &&
+      (port == null || server.port == port);
+
+  static _DirectEndpointQuery? tryParse(String query) {
+    final invite = SakuraFrpDiscoveryService.parseInvite(query);
+    if (invite != null) {
+      return _DirectEndpointQuery(
+        host: invite.host,
+        port: invite.gamePort,
+        invite: invite,
+      );
+    }
+    if (query.isEmpty || query.contains(RegExp(r'[\s=>/]'))) {
       return null;
     }
 

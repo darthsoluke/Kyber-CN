@@ -146,6 +146,21 @@ function Build-ModuleRuntime {
     }
 }
 
+function Build-Maxima {
+    param([string]$Directory)
+
+    Push-Location $Directory
+    try {
+        # cookie 0.16.2 uses the time parsing API from 0.3.51.
+        cargo +nightly-2026-04-06 update -p time --precise 0.3.51
+        if ($LASTEXITCODE -ne 0) { throw "Maxima dependency resolution failed: $Directory" }
+        cargo +nightly-2026-04-06 build --locked --release --target-dir target -p maxima-bootstrap -p maxima-service
+        if ($LASTEXITCODE -ne 0) { throw "Maxima build failed: $Directory" }
+    } finally {
+        Pop-Location
+    }
+}
+
 function Build-CliBundle {
     Push-Location (Join-Path $Root 'CLI')
     try {
@@ -264,6 +279,8 @@ if (Test-Path -LiteralPath $toolchain -PathType Leaf) {
 Remove-StaleShippingOutputs
 Enable-ShippingRustPathRemap
 Build-ModuleRuntime
+Build-Maxima (Join-Path $Root 'ThirdParty\Maxima')
+Build-Maxima (Join-Path $Root 'CLI\ThirdParty\Maxima')
 Build-CliBundle
 Build-LauncherRustRuntime
 
@@ -297,6 +314,9 @@ Reset-DirectoryInsideWorkspace $OutputDirectory
 Copy-Item -Path (Join-Path $runnerDirectory '*') -Destination $OutputDirectory -Recurse -Force -Exclude 'kyber-module.zip'
 Copy-Item -LiteralPath (Join-Path $Root 'LICENSE') -Destination $OutputDirectory
 Sync-LauncherRustRuntime -DestinationDirectory $OutputDirectory
+foreach ($name in @('maxima-bootstrap.exe', 'maxima-service.exe')) {
+    Copy-Item -LiteralPath (Join-Path $Root "ThirdParty\Maxima\target\release\$name") -Destination $OutputDirectory -Force
+}
 
 $runtimeOut = Join-Path $OutputDirectory 'dedicated_runtime'
 if (Test-Path -LiteralPath $runtimeOut) {

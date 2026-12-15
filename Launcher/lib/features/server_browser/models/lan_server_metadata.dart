@@ -27,6 +27,7 @@ class LanServerProtocol {
   static const String discoveryProbe = 'KYBER_LAN_DISCOVERY_V1';
   static const String discoveryProtocol = 'kyber_lan_v1';
   static const int discoveryPort = 25249;
+  static const discoveryPorts = [discoveryPort, 25248, 25247, 25246];
   static const int defaultGamePort = 25200;
   static const int defaultModSyncPort = 26212;
 }
@@ -97,6 +98,8 @@ class LanServerMetadata {
   static const String joinableKey = 'direct_joinable';
   static const String addressKey = 'direct_address';
   static const String dedicatedKey = 'direct_dedicated';
+  static const modMirrorKey = 'direct_mod_mirror';
+  static const modPackageKey = 'direct_mod_package';
   static const String modSyncEnabledKey = 'direct_mod_sync_enabled';
   static const String modSyncManifestUrlKey = 'direct_mod_sync_manifest_url';
   static const String modSyncManifestSha256Key =

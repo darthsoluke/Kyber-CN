@@ -4,6 +4,7 @@
 #include <cstdint>
 #define _WINSOCKAPI_
 #include <Core/Console.h>
+#include <Core/LocalModeration.h>
 
 #include <Hook/HookManager.h>
 #include <Base/Log.h>
@@ -331,6 +332,18 @@ std::string RemainingArgumentsAfterFirstToken(const char* rawArguments)
     }
 
     return arguments.substr(remainingStart);
+}
+
+void LocalModeratorCommand(ConsoleContext& cc)
+{
+    std::istringstream stream(cc.rawArguments ? cc.rawArguments : "");
+    uint32_t session = 0;
+    int enabled = 0;
+    if (!g_program->m_isDedicatedServer || g_program->m_server->m_onlineMode || !(stream >> session >> enabled) || (enabled != 0 && enabled != 1) ||
+        !localModeration.SetModerator(session, enabled == 1))
+    {
+        cc << "No matching local session";
+    }
 }
 
 void KickPlayerByIdCommand(ConsoleContext& cc)
@@ -709,6 +722,7 @@ Console::Console()
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<player> <team>");
     RegisterConsoleCommand(&SetTeamByIndexCommand, "SetTeamByIndex", "<playerIndex> <team>");
     RegisterConsoleCommand(&SetTeamByIdCommand, "SetTeamById", "<playerId> <team>");
+    RegisterConsoleCommand(&LocalModeratorCommand, "LocalModerator", "<session> <enabled>");
     RegisterConsoleCommand(&KickPlayerByIdCommand, "KickPlayerById", "<playerId> <reason>");
     RegisterConsoleCommand(&BanPlayerByIdCommand, "BanPlayerById", "<playerId> <reason>");
     RegisterConsoleCommand(&FullTeamSwapCommand, "FullTeamSwap");

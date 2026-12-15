@@ -7,9 +7,12 @@ import 'package:hive_ce/hive.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_collection/kyber_collection.dart';
 import 'package:kyber_launcher/features/kyber/services/server_join_collection_service.dart';
+import 'package:kyber_launcher/features/mods/helper/preloaded_mods_helper.dart';
+import 'package:kyber_launcher/features/mod_collections/providers/mod_collection_cubit.dart';
 import 'package:kyber_launcher/features/mods/providers/collection_editor_cubit.dart';
 import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:kyber_launcher/features/server_browser/models/direct_mod_sync_manifest.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   late Directory hiveDirectory;
@@ -36,6 +39,138 @@ void main() {
     id: 'server-id',
     name: 'Test server',
     mods: [ServerMod(name: requiredName, version: requiredVersion)],
+  );
+
+  test('preload cleanup only removes unchanged owned cache files', () async {
+    final root = await hiveDirectory.createTemp('mods_');
+    final cache = PreloadCache(root.path);
+    await cache.prepare();
+    final owned = File(p.join(cache.directory.path, 'owned.fbmod'));
+    await owned.writeAsString('download');
+    await cache.record(owned);
+    for (final folder in ['my-preloadedMods', 'preloadedMods']) {
+      final path = p.join(folder, 'owned.fbmod');
+      final file = File(p.join(root.path, path));
+      await file.create(recursive: true);
+      await cache.removeStale(path);
+      expect(await file.exists(), isTrue);
+    }
+    final other = File(p.join(cache.directory.path, 'other.fbmod'));
+    await other.writeAsString('user');
+    await cache.removeStale(p.relative(other.path, from: root.path));
+    expect(await other.exists(), isTrue);
+    final path = p.relative(owned.path, from: root.path);
+    await cache.removeStale(path);
+    expect(await owned.exists(), isFalse);
+    await owned.writeAsString('download');
+    await cache.record(owned);
+    await owned.writeAsString('replacement');
+    await cache.removeStale(path);
+    expect(await owned.readAsString(), 'replacement');
+  });
+
+  test('indexed lookup requires unambiguous paths or identities', () {
+    final a = _mod('pack/a.fbmod', name: 'A', version: '1');
+    final b = _mod('pack/b.fbmod', name: 'A', version: '1');
+    final ref = a.toCollectionMod()..filename = r'PACK\A.fbmod';
+    final index = LocalModIndex([a, b]);
+    expect(index.resolve(ref), same(a));
+    expect(index.resolve(ref..filename = null), isNull);
+    expect(LocalModIndex([a, a]).atPath(a.filename), isNull);
+  });
+
+  test('host selects cosmetics without replacing the active gameplay root', () {
+    final a = _mod('old.fbmod', name: requiredName, version: requiredVersion);
+    final b = _mod(
+      'active.fbmod',
+      name: requiredName,
+      version: requiredVersion,
+    );
+    final skin = _mod(
+      'skin.fbmod',
+      name: 'skin',
+      version: '1',
+      category: 'Cosmetic',
+    );
+    final service = ServerJoinCollectionService(
+      mods: ModService(mods: [a, b, skin]),
+    );
+    ModCollectionMetaData pack(List<FrostyMod> mods) => ModCollectionMetaData(
+      localId: 't',
+      title: 'test',
+      mods: mods.map((m) => m.toCollectionMod()).toList(),
+    );
+    final personal = pack([a, skin]);
+    final selected = service.ownLoadout(
+      server: server,
+      host: pack([b]),
+      personal: personal,
+    );
+    expect(
+      service
+          .buildBundle(server: server, selectedCollection: selected)
+          .modData
+          .modPaths,
+      [b.filename, skin.filename],
+    );
+    expect(
+      () => service.ownLoadout(server: server, host: null, personal: personal),
+      throwsStateError,
+    );
+    expect(
+      () => service.ownLoadout(
+        server: server,
+        host: pack([]),
+        personal: personal,
+      ),
+      throwsStateError,
+    );
+  });
+
+  test('self join resolves the selected path and rejects ambiguous roots', () {
+    final a = _mod('a.fbmod', name: requiredName, version: requiredVersion);
+    final b = _mod(
+      'pack/b.fbmod',
+      name: requiredName,
+      version: requiredVersion,
+    );
+    final service = ServerJoinCollectionService(
+      mods: ModService(mods: [a, b]),
+    );
+    final selected = ModCollectionMetaData(
+      localId: 'local',
+      title: 'Local',
+      mods: [b.toCollectionMod()..filename = r'PACK\B.fbmod'],
+    );
+    ServerJoinBundle join() =>
+        service.buildBundle(server: server, selectedCollection: selected);
+    expect(join().modData.modPaths, [b.filename]);
+    expect(() => service.buildBundle(server: server), throwsStateError);
+    selected.mods.single.filename = null;
+    expect(join, throwsStateError);
+    selected.mods.single.filename = 'gone.fbmod';
+    expect(join, throwsStateError);
+  });
+
+  test(
+    'deleting during edits preserves unsaved edits and the other copy',
+    () async {
+      final a = _mod('a.fbmod', name: 'Pack', version: '1');
+      final b = _mod('b.fbmod', name: 'Pack', version: '1');
+      final editor = CollectionEditorCubit();
+      addTearDown(editor.close);
+      editor.createCollection(initialMods: [a]);
+      await editor.saveCollection();
+      editor.editCollection();
+      editor.changeTitle('Edited');
+      await editor.addMod(b);
+      editor.removeDeletedMod(a, [a, b]);
+      expect(editor.state.editing, isTrue);
+      await editor.saveCollection();
+      editor.cancelEdit();
+      expect(editor.state.selectedCollection!.title, 'Edited');
+      expect(editor.state.selectedCollection!.mods.single.filename, b.filename);
+    },
   );
 
   test(
@@ -171,6 +306,7 @@ FrostyMod _mod(
   String filename, {
   required String name,
   required String version,
+  String category = 'Gameplay',
 }) {
   return FrostyMod(
     version: 1,
@@ -179,7 +315,7 @@ FrostyMod _mod(
     details: FrostyModDetails(
       name,
       'Kyber',
-      'Gameplay',
+      category,
       version,
       'Test Mod',
     ),

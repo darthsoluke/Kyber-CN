@@ -23,17 +23,20 @@ import 'package:kyber_launcher/shared/ui/elements/dropdown/kyber_dropdown.dart';
 import 'package:kyber_launcher/shared/ui/elements/kyber_input.dart';
 import 'package:kyber_launcher/shared/ui/elements/kyber_tab_bar.dart';
 import 'package:kyber_launcher/shared/ui/utils/button_builder.dart';
+import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:logging/logging.dart';
 
 class CosmeticModsDialog extends StatefulWidget {
   const CosmeticModsDialog({
     required this.server,
     this.skipPasswordCheck = false,
+    this.ownRoom = false,
     super.key,
   });
 
   final Object server;
   final bool skipPasswordCheck;
+  final bool ownRoom;
 
   @override
   State<CosmeticModsDialog> createState() => _CosmeticModsDialogState();
@@ -74,9 +77,16 @@ class _CosmeticModsDialogState extends State<CosmeticModsDialog> {
           (e) => CollectionMod(name: e.name, version: e.version, link: e.link),
         )
         .toList();
+    final service = sl.get<ModService>();
+    final index = LocalModIndex([...service.mods, ...service.hiddenMods]);
     for (final collection in collectionBox.values) {
+      if (widget.ownRoom) {
+        collections.add(collection);
+        continue;
+      }
       final gameplayMods = collection
           .getLocalMods(
+            index: index,
             onlyGameplay: true,
             expandCollections: true,
             expandGameplayCollections: false,
@@ -102,6 +112,7 @@ class _CosmeticModsDialogState extends State<CosmeticModsDialog> {
     }
 
     selectedCollection ??= collections.firstOrNull;
+    if (collections.isEmpty) withoutMods = true;
 
     super.initState();
   }
@@ -408,7 +419,11 @@ class _CosmeticModsDialogState extends State<CosmeticModsDialog> {
                 ],
                 Text(context.l10n.text('join.cosmeticsTitle')),
                 Text(
-                  context.l10n.text('join.cosmeticsDescription'),
+                  context.l10n.text(
+                    widget.ownRoom
+                        ? 'room.personalMods'
+                        : 'join.cosmeticsDescription',
+                  ),
                   style: const TextStyle(
                     color: kWhiteColor,
                   ),
@@ -506,6 +521,7 @@ class _CosmeticModsDialogState extends State<CosmeticModsDialog> {
           ),
         if (correctPassword)
           KyberButton(
+            tone: KyberButtonTone.primary,
             text: context.l10n.text('common.joinServer'),
             icon: Assets.icons.kyberLogo.svg(height: 20),
             onPressed: () async {

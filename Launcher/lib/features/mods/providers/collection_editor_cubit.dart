@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:collection/collection.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:kyber_collection/kyber_collection.dart';
+import 'package:kyber_launcher/features/mod_collections/providers/mod_collection_cubit.dart';
 import 'package:kyber_launcher/main.dart';
 import 'package:uuid/uuid.dart';
 
@@ -53,7 +54,23 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
     }
 
     return collection.mods.any(
-      (c) => c.name == mod.details.name && c.version == mod.details.version,
+      (c) => c.filename?.isNotEmpty == true
+          ? modPathKey(c.filename!) == modPathKey(mod.filename)
+          : c.name == mod.details.name && c.version == mod.details.version,
+    );
+  }
+
+  void removeDeletedMod(FrostyMod mod, List<FrostyMod> available) {
+    final collection = state.selectedCollection;
+    if (isClosed || collection == null) return;
+    final count = collection.mods.length;
+    collection.mods.removeWhere((item) => item.references(mod, available));
+    if (collection.mods.length == count) return;
+    emit(
+      CollectionEditorState(
+        selectedCollection: collection,
+        editing: state.editing,
+      ),
     );
   }
 

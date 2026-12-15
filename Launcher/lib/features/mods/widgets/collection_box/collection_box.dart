@@ -1,3 +1,5 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -93,6 +95,11 @@ class _CollectionBoxState extends State<CollectionBox> {
         .watch<CollectionEditorCubit>()
         .state
         .selectedCollection!;
+    final localMods = collection.getLocalMods();
+    const largeFile = 1024 * 1024 * 1024;
+    final multipleLargeMods =
+        localMods.where((mod) => (mod?.size ?? 0) > largeFile).take(2).length ==
+        2;
     return KyberCard(
       padding: EdgeInsets.zero,
       child: Stack(
@@ -108,36 +115,27 @@ class _CollectionBoxState extends State<CollectionBox> {
                       padding: const EdgeInsets.all(13),
                       child: Row(
                         children: [
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'COLLECTION',
-                                  style: TextStyle(
-                                    fontFamily: FontFamily.battlefrontUI,
-                                    fontSize: 21,
-                                    height: 1,
-                                  ),
-                                ),
-                                Text(
-                                  'A COLLECTION IS A READY TO PLAY MOD LIST',
-                                  style: TextStyle(
-                                    fontFamily: FontFamily.battlefrontUI,
-                                    fontSize: 14,
-                                    color: kWhiteColor,
-                                    height: 0.9,
-                                  ),
-                                ),
-                              ],
+                          Expanded(
+                            child: KyberStatusText(
+                              context.l10n.text(
+                                state.editing
+                                    ? 'motion.edit'
+                                    : 'mods.collections.title',
+                              ),
+                              style: const TextStyle(
+                                fontFamily: FontFamily.battlefrontUI,
+                                fontSize: 20,
+                                color: kWhiteColor,
+                              ),
                             ),
                           ),
-                          KyberIconButton(
-                            onPressed: () => context
-                                .read<CollectionEditorCubit>()
-                                .clearCollection(),
-                            iconData: mt.Icons.close,
-                          ),
+                          if (!state.editing)
+                            KyberIconButton(
+                              onPressed: () => context
+                                  .read<CollectionEditorCubit>()
+                                  .clearCollection(),
+                              iconData: mt.Icons.close,
+                            ),
                         ],
                       ),
                     ),
@@ -185,52 +183,65 @@ class _CollectionBoxState extends State<CollectionBox> {
                               ),
                             ),
                             const SizedBox(width: 10),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (!state.editing) ...[
-                                  Text(
-                                    collection.title,
-                                    style: const TextStyle(
-                                      fontFamily: FontFamily.battlefrontUI,
-                                      fontSize: 19,
-                                      height: 1,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (!state.editing) ...[
+                                    Text(
+                                      collection.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontFamily: FontFamily.battlefrontUI,
+                                        fontSize: 19,
+                                        height: 1,
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    '${collection.mods.length} Mods',
-                                    style: const TextStyle(
-                                      fontFamily: FontFamily.battlefrontUI,
-                                      fontSize: 15,
-                                      color: kWhiteColor,
+                                    Text(
+                                      context.l10n.text(
+                                        'motion.count',
+                                        params: {
+                                          'count': collection.mods.length,
+                                        },
+                                      ),
+                                      style: const TextStyle(
+                                        fontFamily: FontFamily.battlefrontUI,
+                                        fontSize: 15,
+                                        color: kWhiteColor,
+                                      ),
                                     ),
-                                  ),
+                                  ],
+                                  if (state.editing)
+                                    SizedBox(
+                                      width: 250,
+                                      child: KyberInput(
+                                        initialValue: collection.title,
+                                        placeholder: context.l10n.text(
+                                          'motion.name',
+                                        ),
+                                        onFieldSubmitted: (_) => context
+                                            .read<CollectionEditorCubit>()
+                                            .saveCollection(),
+                                        onChanged: context
+                                            .read<CollectionEditorCubit>()
+                                            .changeTitle,
+                                      ),
+                                    ),
                                 ],
-                                if (state.editing)
-                                  SizedBox(
-                                    width: 250,
-                                    child: KyberInput(
-                                      initialValue: collection.title,
-                                      placeholder: 'Collection Name',
-                                      onFieldSubmitted: (_) => context
-                                          .read<CollectionEditorCubit>()
-                                          .saveCollection(),
-                                      onChanged: context
-                                          .read<CollectionEditorCubit>()
-                                          .changeTitle,
-                                    ),
-                                  ),
-                              ],
+                              ),
                             ),
                           ],
                         ),
                         const SizedBox(height: 15),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
                           children: [
                             if (!state.editing)
                               KyberButton(
-                                text: 'PLAY',
+                                text: context.l10n.text('common.play'),
                                 icon: const Icon(mt.Icons.play_arrow_rounded),
                                 onPressed: () => MaximaHelper.requestGameLaunch(
                                   context,
@@ -239,176 +250,179 @@ class _CollectionBoxState extends State<CollectionBox> {
                               ),
                             if (state.editing)
                               KyberButton(
-                                text: 'SAVE',
+                                tone: KyberButtonTone.primary,
+                                text: context.l10n.text('common.save'),
                                 icon: const Icon(mt.Icons.save),
                                 onPressed: () => context
                                     .read<CollectionEditorCubit>()
                                     .saveCollection(),
                               ),
-                            //SizedBox(
-                            //  width: 100,
-                            //  height: 35,
-                            //  child: KyberTabBar(
-                            //    tabs: [
-                            //      Icon(mt.Icons.storage),
-                            //      Text('0 GB'),
-                            //    ],
-                            //    selectedIndex: -1,
-                            //  ),
-                            //),
-                            SizedBox(
-                              width: 200,
-                              child: KyberDropdownSelector(
-                                items: [
-                                  if (sl.get<PluginManager>().bsmPlugin != null)
+                            KyberButton(
+                              text: context.l10n.text(
+                                state.editing ? 'common.cancel' : 'motion.edit',
+                              ),
+                              onPressed: state.editing
+                                  ? context
+                                        .read<CollectionEditorCubit>()
+                                        .cancelEdit
+                                  : context
+                                        .read<CollectionEditorCubit>()
+                                        .editCollection,
+                            ),
+                            if (!state.editing)
+                              SizedBox(
+                                width: 156,
+                                child: KyberDropdownSelector(
+                                  items: [
+                                    if (sl.get<PluginManager>().bsmPlugin !=
+                                        null)
+                                      DropdownOption(
+                                        label: 'BETTER SABERS (PLUGIN)',
+                                        icon: Assets.icons.laserSword.svg(
+                                          width: 15,
+                                          height: 15,
+                                        ),
+                                        onClick: () async {
+                                          final result = await sl
+                                              .get<PluginManager>()
+                                              .bsmPlugin!
+                                              .generateFile(
+                                                ModService.getBasePath(),
+                                                collection.getModPaths(),
+                                                collection.title,
+                                              );
+
+                                          if (result.isEmpty) {
+                                            return;
+                                          }
+
+                                          NotificationService.showNotification(
+                                            message: 'Reloading mods',
+                                            severity: InfoBarSeverity.info,
+                                          );
+
+                                          final newPath = join(
+                                            ModService.getBasePath(),
+                                            basename(result),
+                                          );
+                                          if (!equals(result, newPath)) {
+                                            await File(result).copy(newPath);
+                                          }
+                                          await sl.get<ModService>().refresh();
+
+                                          final mod = sl
+                                              .get<ModService>()
+                                              .hiddenMods
+                                              .firstWhere(
+                                                (e) =>
+                                                    e.filename ==
+                                                    basename(result),
+                                              );
+                                          if (!context.mounted) return;
+                                          final editor = context
+                                              .read<CollectionEditorCubit>();
+                                          if (editor.state.selectedCollection !=
+                                              collection)
+                                            return;
+                                          collection.mods.removeWhere(
+                                            (e) =>
+                                                e.filename?.contains('.bsm.') ==
+                                                true,
+                                          );
+                                          await editor.addMod(
+                                            mod,
+                                            force: true,
+                                            save: true,
+                                          );
+
+                                          NotificationService.showNotification(
+                                            message: 'Generated BetterSabers',
+                                            severity: InfoBarSeverity.success,
+                                          );
+                                        },
+                                      ),
                                     DropdownOption(
-                                      label: 'BETTER SABERS (PLUGIN)',
-                                      icon: Assets.icons.laserSword.svg(
-                                        width: 15,
-                                        height: 15,
+                                      label: context.l10n.text(
+                                        'motion.exportPack',
+                                      ),
+                                      icon: const Icon(
+                                        mt.Icons.archive_outlined,
                                       ),
                                       onClick: () async {
-                                        final result = await sl
-                                            .get<PluginManager>()
-                                            .bsmPlugin!
-                                            .generateFile(
-                                              ModService.getBasePath(),
-                                              collection.getModPaths(),
-                                              collection.title,
-                                            );
-
-                                        if (result.isEmpty) {
-                                          return;
-                                        }
-
-                                        NotificationService.showNotification(
-                                          message: 'Reloading mods',
-                                          severity: InfoBarSeverity.info,
-                                        );
-
-                                        final newPath = join(
-                                          ModService.getBasePath(),
-                                          basename(result),
-                                        );
-                                        if (!equals(result, newPath)) {
-                                          await File(result).copy(newPath);
-                                        }
-                                        await sl.get<ModService>().refresh();
-
-                                        final mod = sl
-                                            .get<ModService>()
-                                            .hiddenMods
-                                            .firstWhere(
-                                              (e) =>
-                                                  e.filename ==
-                                                  basename(result),
-                                            );
-                                        if (!context.mounted) return;
-                                        final editor = context
-                                            .read<CollectionEditorCubit>();
-                                        if (editor.state.selectedCollection !=
-                                            collection)
-                                          return;
-                                        collection.mods.removeWhere(
-                                          (e) =>
-                                              e.filename?.contains('.bsm.') ==
-                                              true,
-                                        );
-                                        await editor.addMod(
-                                          mod,
-                                          force: true,
-                                          save: true,
-                                        );
-
-                                        NotificationService.showNotification(
-                                          message: 'Generated BetterSabers',
-                                          severity: InfoBarSeverity.success,
+                                        await showKyberDialog(
+                                          context: context,
+                                          builder: (context) =>
+                                              CollectionExportDialog(
+                                                collection: collection,
+                                              ),
                                         );
                                       },
                                     ),
-                                  DropdownOption(
-                                    label: 'EXPORT COLLECTION TAR',
-                                    icon: const Icon(
-                                      mt.Icons.account_balance_wallet,
+                                    DropdownOption(
+                                      label: context.l10n.text(
+                                        'motion.exportList',
+                                      ),
+                                      icon: Icon(mt.Icons.upload),
+                                      onClick: () async {
+                                        await showKyberDialog(
+                                          context: context,
+                                          builder: (context) =>
+                                              ExportCollectionDialog(
+                                                collection: collection,
+                                              ),
+                                        );
+                                      },
                                     ),
-                                    onClick: () async {
-                                      await showKyberDialog(
-                                        context: context,
-                                        builder: (context) =>
-                                            CollectionExportDialog(
-                                              collection: collection,
-                                            ),
-                                      );
-                                    },
-                                  ),
-                                  DropdownOption(
-                                    label: 'EDIT COLLECTION',
-                                    icon: const Icon(mt.Icons.edit),
-                                    onClick: () async {
-                                      context
-                                          .read<CollectionEditorCubit>()
-                                          .editCollection();
-                                    },
-                                  ),
-                                  DropdownOption(
-                                    label: 'EXPORT COLLECTION',
-                                    icon: Icon(mt.Icons.upload),
-                                    onClick: () async {
-                                      await showKyberDialog(
-                                        context: context,
-                                        builder: (context) =>
-                                            ExportCollectionDialog(
-                                              collection: collection,
-                                            ),
-                                      );
-                                    },
-                                  ),
-                                  DropdownOption(
-                                    label: 'CREATE A COPY',
-                                    icon: Icon(FluentIcons.copy),
-                                    onClick: () {
-                                      final currentCollection = context
-                                          .read<CollectionEditorCubit>()
-                                          .state
-                                          .selectedCollection!;
-                                      final newCollection = currentCollection
-                                          .copyWith(
-                                            localId: const Uuid().v4(),
-                                            title:
-                                                '${currentCollection.title} (Copy)',
-                                          );
-
-                                      context.read<CollectionEditorCubit>()
-                                        ..selectCollection(newCollection)
-                                        ..editCollection();
-                                    },
-                                  ),
-                                  DropdownOption(
-                                    label: 'DELETE COLLECTION',
-                                    icon: Icon(
-                                      FluentIcons.delete,
-                                      color: Colors.red,
-                                    ),
-                                    baseColor: Colors.red,
-                                    onClick: () async {
-                                      final result = await showKyberDialog(
-                                        context: context,
-                                        builder: (context) =>
-                                            DeleteCollectionDialog(
-                                              collection: collection,
-                                            ),
-                                      );
-                                      if (result == true) {
-                                        context
+                                    DropdownOption(
+                                      label: context.l10n.text(
+                                        'motion.duplicate',
+                                      ),
+                                      icon: Icon(FluentIcons.copy),
+                                      onClick: () {
+                                        final currentCollection = context
                                             .read<CollectionEditorCubit>()
-                                            .clearCollection();
-                                      }
-                                    },
+                                            .state
+                                            .selectedCollection!;
+                                        final newCollection = currentCollection
+                                            .copyWith(
+                                              localId: const Uuid().v4(),
+                                              title:
+                                                  '${currentCollection.title} (Copy)',
+                                            );
+
+                                        context.read<CollectionEditorCubit>()
+                                          ..selectCollection(newCollection)
+                                          ..editCollection();
+                                      },
+                                    ),
+                                    DropdownOption(
+                                      label: context.l10n.text('motion.delete'),
+                                      icon: Icon(
+                                        FluentIcons.delete,
+                                        color: Colors.red,
+                                      ),
+                                      baseColor: Colors.red,
+                                      onClick: () async {
+                                        final result = await showKyberDialog(
+                                          context: context,
+                                          builder: (context) =>
+                                              DeleteCollectionDialog(
+                                                collection: collection,
+                                              ),
+                                        );
+                                        if (result == true) {
+                                          context
+                                              .read<CollectionEditorCubit>()
+                                              .clearCollection();
+                                        }
+                                      },
+                                    ),
+                                  ],
+                                  placeholder: context.l10n.text(
+                                    'motion.options',
                                   ),
-                                ],
-                                placeholder: 'OPTIONS',
+                                ),
                               ),
-                            ),
                           ],
                         ),
                       ],
@@ -434,17 +448,8 @@ class _CollectionBoxState extends State<CollectionBox> {
                       },
                       itemBuilder: (context, index) {
                         final collectionMod = collection.mods.elementAt(index);
-                        final bigMods = collection
-                            .getLocalMods()
-                            .where(
-                              (mod) =>
-                                  (mod?.size ?? 0) > 1 * 1024 * 1024 * 1024,
-                            )
-                            .toList();
-                        final isBigMod = bigMods.any(
-                          (mod) => mod?.filename == collectionMod.filename,
-                        );
-                        final mod = collection.getLocalMods().elementAt(index);
+                        final mod = localMods[index];
+                        final isBigMod = (mod?.size ?? 0) > largeFile;
                         return BackgroundBlur(
                           key: ValueKey(index),
                           child: ButtonBuilder(
@@ -489,7 +494,10 @@ class _CollectionBoxState extends State<CollectionBox> {
                                                 const SizedBox(
                                                   width: 42,
                                                   height: 42,
-                                                  child: Placeholder(),
+                                                  child: Icon(
+                                                    mt.Icons.layers_outlined,
+                                                    color: kWhiteColor1,
+                                                  ),
                                                 ),
                                               if ((!state.editing &&
                                                       mod == null) &&
@@ -506,7 +514,7 @@ class _CollectionBoxState extends State<CollectionBox> {
                                                   ),
                                                 ),
                                               if ((isBigMod &&
-                                                      bigMods.length > 1) &&
+                                                      multipleLargeMods) &&
                                                   (!hovered && state.editing ||
                                                       !state.editing))
                                                 Positioned.fill(

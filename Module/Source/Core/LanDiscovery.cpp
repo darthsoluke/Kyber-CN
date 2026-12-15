@@ -7,6 +7,7 @@
 #include <Core/Server.h>
 #include <Utilities/PlatformUtils.h>
 
+#include <charconv>
 #include <nlohmann/json.hpp>
 #include <winsock.h>
 
@@ -34,7 +35,6 @@ static std::string ResolveAdvertisedAddress(const sockaddr_in& remoteAddress)
     }
 
     sockaddr_in targetAddress = remoteAddress;
-    targetAddress.sin_port = htons(LanDiscoveryProtocol::DiscoveryPort);
 
     std::string address;
     if (connect(probeSocket, reinterpret_cast<const sockaddr*>(&targetAddress), sizeof(targetAddress)) == 0)
@@ -49,18 +49,6 @@ static std::string ResolveAdvertisedAddress(const sockaddr_in& remoteAddress)
 
     closesocket(probeSocket);
     return address;
-}
-
-static std::string GetComputerNameString()
-{
-    char buffer[MAX_COMPUTERNAME_LENGTH + 1] = {};
-    DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
-    if (GetComputerNameA(buffer, &size) == 0 || size == 0)
-    {
-        return "LAN Host";
-    }
-
-    return std::string(buffer, size);
 }
 
 static uint32_t GetPlayerCount(const Server& server)
@@ -155,7 +143,7 @@ static nlohmann::json BuildLanServerResponse(
         { "protocol", LanDiscoveryProtocol::DiscoveryProtocol },
         { "name", name },
         { "description", description },
-        { "creator", GetComputerNameString() },
+        { "creator", "KyberCN" },
         { "address", advertisedAddress },
         { "level", level },
         { "mode", mode },
@@ -194,13 +182,22 @@ LanDiscoveryService::~LanDiscoveryService()
 
 bool LanDiscoveryService::Start()
 {
+    const auto value = PlatformUtils::GetEnv("KYBER_LAN_DISCOVERY_PORT", std::to_string(LanDiscoveryProtocol::DiscoveryPort));
+    uint16_t port = 0;
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), port);
+    if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() || port == 0)
+    {
+        KYBER_LOG(Warning, "[LAN] Invalid discovery port");
+        return false;
+    }
+
     if (IsSocketOpen())
     {
-        KYBER_LOG(Info, "LAN_STAGE[discovery.module.start.skip] reason=already_open port=" << LanDiscoveryProtocol::DiscoveryPort);
+        KYBER_LOG(Info, "LAN_STAGE[discovery.module.start.skip] reason=already_open port=" << port);
         return true;
     }
 
-    KYBER_LOG(Info, "LAN_STAGE[discovery.module.start] port=" << LanDiscoveryProtocol::DiscoveryPort);
+    KYBER_LOG(Info, "LAN_STAGE[discovery.module.start] port=" << port);
     SOCKET socketHandle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (socketHandle == INVALID_SOCKET)
     {
@@ -212,7 +209,7 @@ bool LanDiscoveryService::Start()
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons(LanDiscoveryProtocol::DiscoveryPort);
+    address.sin_port = htons(port);
 
     int exclusive = 1;
     if (setsockopt(socketHandle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
@@ -234,15 +231,15 @@ bool LanDiscoveryService::Start()
 
     if (bind(socketHandle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR)
     {
-        KYBER_LOG(Warning, "[LAN] Failed to bind discovery socket on port " << LanDiscoveryProtocol::DiscoveryPort);
+        KYBER_LOG(Warning, "[LAN] Failed to bind discovery socket on port " << port);
         KYBER_LOG(Warning, "LAN_STAGE[discovery.module.start.failed] reason=bind error=" << WSAGetLastError());
         closesocket(socketHandle);
         return false;
     }
 
     m_socket = static_cast<uintptr_t>(socketHandle);
-    KYBER_LOG(Info, "[LAN] Listening for LAN discovery on UDP/" << LanDiscoveryProtocol::DiscoveryPort);
-    KYBER_LOG(Info, "LAN_STAGE[discovery.module.start.ok] port=" << LanDiscoveryProtocol::DiscoveryPort);
+    KYBER_LOG(Info, "[LAN] Listening for LAN discovery on UDP/" << port);
+    KYBER_LOG(Info, "LAN_STAGE[discovery.module.start.ok] port=" << port);
     return true;
 }
 

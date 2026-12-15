@@ -8,6 +8,7 @@ import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/core/utils/transparent_image.dart';
+import 'package:kyber_launcher/features/mod_collections/providers/mod_collection_cubit.dart';
 import 'package:kyber_launcher/features/mods/extensions/frosty_collection_extension.dart';
 import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:kyber_launcher/gen/fonts.gen.dart';
@@ -18,9 +19,14 @@ import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
 import 'package:path/path.dart';
 
 class DeleteModsDialog extends StatefulWidget {
-  const DeleteModsDialog({required this.mods, super.key});
+  const DeleteModsDialog({
+    required this.mods,
+    required this.onDeleted,
+    super.key,
+  });
 
   final List<FrostyMod> mods;
+  final void Function(FrostyMod, List<FrostyMod>) onDeleted;
 
   @override
   State<DeleteModsDialog> createState() => _DeleteModsDialogState();
@@ -28,18 +34,20 @@ class DeleteModsDialog extends StatefulWidget {
 
 class _DeleteModsDialogState extends State<DeleteModsDialog> {
   bool deleting = false;
+  late final List<FrostyMod> available;
   Map<String, List<ModCollectionMetaData>> affectedCollections = {};
   List<String> undeletableMods = [];
 
   @override
   void initState() {
     final collections = collectionBox.values;
-    final frostyCollections = sl.get<ModService>().mods.where(
-      (e) => e.isCollection,
-    );
+    final service = sl.get<ModService>();
+    available = [...service.mods, ...service.hiddenMods];
+    final frostyCollections = available.where((e) => e.isCollection);
     for (final mod in widget.mods) {
+      final key = modPathKey(mod.filename);
       if (frostyCollections.any(
-        (e) => e.getMods()?.contains(mod.filename) == true,
+        (e) => e.getMods()?.any((path) => modPathKey(path) == key) == true,
       )) {
         undeletableMods.add(mod.filename);
         continue;
@@ -47,7 +55,7 @@ class _DeleteModsDialogState extends State<DeleteModsDialog> {
 
       for (final collection in collections) {
         if (collection.mods.any(
-          (element) => element.filename == mod.filename,
+          (element) => element.references(mod, available),
         )) {
           if (affectedCollections.containsKey(mod.filename)) {
             affectedCollections[mod.filename]!.add(collection);
@@ -92,15 +100,16 @@ class _DeleteModsDialogState extends State<DeleteModsDialog> {
                         throw FileSystemException('Outside mod library');
                       }
                       await file.delete();
+                      removed++;
+                      widget.onDeleted(mod, available);
                       for (final collection
                           in affectedCollections[mod.filename] ??
                               <ModCollectionMetaData>[]) {
                         collection.mods.removeWhere(
-                          (item) => item.filename == mod.filename,
+                          (item) => item.references(mod, available),
                         );
                         await collectionBox.put(collection.localId, collection);
                       }
-                      removed++;
                     } on Object catch (error) {
                       NotificationService.error(
                         message:

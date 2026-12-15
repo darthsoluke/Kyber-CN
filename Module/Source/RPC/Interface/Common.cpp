@@ -7,6 +7,7 @@
 
 #include <Base/Log.h>
 #include <Core/Program.h>
+#include <Core/LocalModeration.h>
 #include <grpcpp/support/status.h>
 
 #include <FastDelegate.h>
@@ -51,6 +52,12 @@ void ReadServerState(Server* programServer, kyber_interface::ServerState* server
             protoPlayer->set_id(std::to_string(player->m_onlineId.m_nativeData));
             protoPlayer->set_name(player->m_name);
             protoPlayer->set_teamid(player->m_teamId);
+            if (g_program->m_isDedicatedServer && !programServer->m_onlineMode)
+            {
+                const auto session = localModeration.Observe(player);
+                protoPlayer->set_localsession(session.id);
+                protoPlayer->set_localmoderator(session.moderator);
+            }
         }
     }
 }

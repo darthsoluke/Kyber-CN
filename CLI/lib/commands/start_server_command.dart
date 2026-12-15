@@ -414,7 +414,16 @@ class StartServerCommand extends Command<int> {
       return ExitCode.usage.code;
     }
 
-    final modSyncService = DedicatedServerModSyncService(logger: _logger);
+    final syncPort = int.parse(
+      Platform.environment['KYBER_MOD_SYNC_PORT'] ?? '$dedicatedModSyncPort',
+    );
+    final modSyncService = DedicatedServerModSyncService(
+      logger: _logger,
+      discoveryPort: int.parse(
+        Platform.environment['KYBER_LAN_DISCOVERY_PORT'] ?? '25249',
+      ),
+    );
+    DedicatedServerModSyncManifest? publication;
     if (!serverModSyncEnabled) {
       Env.set('KYBER_MOD_SYNC_ENABLED', '0');
       _logger.info(
@@ -422,15 +431,19 @@ class StartServerCommand extends Command<int> {
       );
     } else {
       try {
-        final manifest = await modSyncService.start(gameplayMods: gameplayMods);
+        final manifest = await modSyncService.prepare(
+          gameplayMods: gameplayMods,
+          port: syncPort,
+        );
         if (manifest == null) {
           Env.set('KYBER_MOD_SYNC_ENABLED', '0');
         } else {
           Env.set('KYBER_MOD_SYNC_ENABLED', '1');
-          Env.set('KYBER_MOD_SYNC_PORT', dedicatedModSyncPort.toString());
+          publication = manifest;
+          Env.set('KYBER_MOD_SYNC_PORT', syncPort.toString());
           Env.set('KYBER_MOD_SYNC_MANIFEST_SHA256', manifest.sha256);
           _logger.info(
-            'MOD_SYNC[cli.ready] port=$dedicatedModSyncPort '
+            'MOD_SYNC[cli.prepared] port=$syncPort '
             'mods=${manifest.mods.length} manifestSha256=${manifest.sha256}',
           );
         }
@@ -480,6 +493,9 @@ class StartServerCommand extends Command<int> {
           serverPort: serverPort,
           gameplayMods: gameplayMods,
           gameArgs: launchConfig.gameArgs,
+          onStarted: publication == null
+              ? null
+              : () => modSyncService.listen(publication!),
           // Credentials are consumed by loginFlow above. BFII must launch
           // through the normal Maxima offer path, not OnlineOffline(contentId).
           credentials: null,

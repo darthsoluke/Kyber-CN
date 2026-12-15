@@ -9,10 +9,11 @@ import 'package:kyber_launcher/features/maxima/models/maxima_game_instance.dart'
 import 'package:logging/logging.dart';
 
 class ServerJoinConfirmationService {
-  ServerJoinConfirmationService({Logger? logger})
+  ServerJoinConfirmationService({Logger? logger, this.cancelled})
     : _logger = logger ?? Logger('server_join_confirmation');
 
   final Logger _logger;
+  final bool Function()? cancelled;
 
   static const _pollInterval = Duration(seconds: 1);
   static const _rpcTimeout = Duration(seconds: 2);
@@ -20,8 +21,14 @@ class ServerJoinConfirmationService {
   static const _dedicatedReadyTimeout = Duration(seconds: 150);
   static const _joinTimeout = Duration(seconds: 150);
 
-  void resetJoinSignal() {
-    _readStatusCubit().joined = false;
+  ServerJoinSignal? _attempt;
+
+  void resetJoinSignal({bool freshLaunch = false}) {
+    final status = _readStatusCubit();
+    status.joinSignal = ServerJoinSignal(
+      switching: !freshLaunch && status.joined,
+    );
+    _attempt = status.joinSignal;
     _logger.info('LAN_STAGE[join.confirm.reset]');
   }
 
@@ -40,6 +47,7 @@ class ServerJoinConfirmationService {
       timeoutMessage:
           'Timed out waiting for the KYBER module interface after BFII launch.',
       action: () async {
+        _attempt?.checkConnection();
         await instance.clientService.commonClient
             .getInfo(Empty())
             .timeout(_rpcTimeout);
@@ -60,7 +68,7 @@ class ServerJoinConfirmationService {
     Duration timeout = _joinTimeout,
     void Function(String messageKey)? onProgress,
   }) async {
-    final statusCubit = _readStatusCubit();
+    final signal = _attempt!;
     var observedClientState = false;
     _logger.info(
       'DIRECT_STAGE[join.confirm.join.wait.start] '
@@ -80,12 +88,14 @@ class ServerJoinConfirmationService {
           'Check the target address, UDP port, firewall/NAT, server password, '
           'required mods, and the KYBER module log.',
       action: () async {
+        signal.checkConnection();
         final state = await instance.clientService.commonClient
             .getInfo(Empty())
             .timeout(_rpcTimeout);
-        if (statusCubit.joined &&
-            state.hasClient() &&
-            state.client.serverId == request.id) {
+        if (signal.confirmed(
+          targetId: request.id,
+          clientId: state.hasClient() ? state.client.serverId : null,
+        )) {
           onProgress?.call('maxima.progress.joinConfirmed');
           _logger.info(
             'LAN_STAGE[join.confirm.joined] id=${request.id} '
@@ -166,6 +176,7 @@ class ServerJoinConfirmationService {
     var attempts = 0;
 
     while (DateTime.now().isBefore(deadline)) {
+      if (cancelled?.call() == true) throw StateError('Launch cancelled');
       attempts++;
       try {
         if (await action()) {

@@ -6,13 +6,12 @@ import 'dart:math';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/features/server_browser/models/lan_server_metadata.dart';
 import 'package:kyber_launcher/features/server_browser/services/lan_server_factory.dart';
-import 'package:kyber_launcher/features/server_browser/services/lan_server_registry.dart';
+import 'package:kyber_launcher/features/server_browser/services/sakura_frp_discovery_service.dart';
 import 'package:logging/logging.dart';
 
 class LanServerDiscoveryService {
   final Logger _logger = Logger('lan_server_discovery');
   final LanServerFactory _factory = LanServerFactory();
-  final LanServerRegistry _registry = LanServerRegistry.shared;
 
   Future<List<Server>> discover({
     Duration timeout = const Duration(seconds: 2),
@@ -23,8 +22,10 @@ class LanServerDiscoveryService {
 
     final servers = await _collectResponses(
       targets: [
-        _ProbeTarget(InternetAddress('255.255.255.255'), discoveryPort),
-        _ProbeTarget(InternetAddress.loopbackIPv4, discoveryPort),
+        for (final port in LanServerProtocol.discoveryPorts) ...[
+          _ProbeTarget(InternetAddress('255.255.255.255'), port),
+          _ProbeTarget(InternetAddress.loopbackIPv4, port),
+        ],
       ],
       timeout: timeout,
       mode: _DiscoveryMode.local,
@@ -39,6 +40,7 @@ class LanServerDiscoveryService {
   Future<Server> discoverEndpoint({
     required String host,
     required int expectedGamePort,
+    int? metadataPort,
     bool requiresPasswordOverride = false,
     Duration timeout = const Duration(seconds: 2),
   }) async {
@@ -48,7 +50,12 @@ class LanServerDiscoveryService {
       'timeoutMs=${timeout.inMilliseconds}',
     );
 
-    final server = await discoverHost(host: host, timeout: timeout);
+    final server = await discoverHost(
+      host: host,
+      timeout: timeout,
+      metadataPort: metadataPort,
+      expectedGamePort: expectedGamePort,
+    );
     if (server.port != expectedGamePort) {
       throw StateError(
         'Dedicated server metadata responded from $host, but advertised game '
@@ -81,6 +88,21 @@ class LanServerDiscoveryService {
     }
 
     final metadataPorts = _candidateMetadataPorts(gamePort);
+    final destination = await _resolveTarget(host);
+    if (destination.isLoopback ||
+        destination.isLinkLocal ||
+        destination.rawAddress[0] == 10 ||
+        (destination.rawAddress[0] == 192 &&
+            destination.rawAddress[1] == 168) ||
+        (destination.rawAddress[0] == 172 &&
+            destination.rawAddress[1] >= 16 &&
+            destination.rawAddress[1] <= 31)) {
+      return discoverEndpoint(
+        host: host,
+        expectedGamePort: gamePort,
+        timeout: timeout,
+      );
+    }
     StackTrace? lastStackTrace;
 
     _logger.info(
@@ -129,6 +151,8 @@ class LanServerDiscoveryService {
 
   Future<Server> discoverHost({
     required String host,
+    int? metadataPort,
+    int? expectedGamePort,
     Duration timeout = const Duration(seconds: 2),
   }) async {
     _logger.info(
@@ -138,7 +162,13 @@ class LanServerDiscoveryService {
 
     final target = await _resolveTarget(host);
     final servers = await _collectResponses(
-      targets: [_ProbeTarget(target, discoveryPort)],
+      targets: [
+        for (final port
+            in metadataPort == null
+                ? LanServerProtocol.discoveryPorts
+                : [metadataPort])
+          _ProbeTarget(target, port),
+      ],
       timeout: timeout,
       mode: _DiscoveryMode.endpoint,
     );
@@ -150,7 +180,12 @@ class LanServerDiscoveryService {
       );
     }
 
-    final server = servers.first;
+    final server = expectedGamePort == null
+        ? servers.first
+        : servers.firstWhere(
+            (s) => s.port == expectedGamePort,
+            orElse: () => servers.first,
+          );
     _logger.info(
       'DIRECT_STAGE[discovery.host.finished] '
       'id=${server.id} ip=${server.ip} port=${server.port} '
@@ -172,6 +207,23 @@ class LanServerDiscoveryService {
           <int>[],
           (unique, port) => unique.contains(port) ? unique : [...unique, port],
         );
+  }
+
+  Future<Server> discoverSakuraEndpoint(SakuraFrpEndpoint endpoint) async {
+    final room = await discoverExternalEndpoint(
+      host: endpoint.host,
+      metadataPort: endpoint.metadataPort,
+      gamePort: endpoint.gamePort,
+      source: endpoint.source,
+      publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
+    );
+    if (endpoint.modMirror != null) {
+      if (room.meta[LanServerMetadata.modPackageKey] != '1') {
+        throw const FormatException('Room has no mod manifest');
+      }
+      room.meta[LanServerMetadata.modMirrorKey] = endpoint.modMirror.toString();
+    }
+    return room;
   }
 
   Future<Server> discoverExternalEndpoint({
@@ -217,14 +269,12 @@ class LanServerDiscoveryService {
             data['modSync']?['enabled'] != true) {
           throw const FormatException('Invalid room metadata');
         }
-        final server = _factory.fromExternalMetadata(
+        return _factory.fromExternalMetadata(
           _withPublicModSyncBaseUrl(data, 'http://$host:$metadataPort'),
           address: host,
           gamePort: gamePort,
           stage: source,
         );
-        _registry.remember(server);
-        return server;
       } finally {
         client.close(force: true);
       }
@@ -310,6 +360,8 @@ class LanServerDiscoveryService {
     RawDatagramSocket? socket;
     StreamSubscription<RawSocketEvent>? subscription;
     final discovered = <String, Server>{};
+    final direct = mode == _DiscoveryMode.endpoint && targets.length == 1;
+    final received = Completer<void>();
     final probeNonce = _newProbeNonce();
 
     try {
@@ -334,7 +386,16 @@ class LanServerDiscoveryService {
         Datagram? datagram;
         while ((datagram = socket!.receive()) != null) {
           try {
-            final payload = utf8.decode(datagram!.data, allowMalformed: true);
+            final sender = datagram!;
+            if (!targets.any(
+              (target) =>
+                  target.port == sender.port &&
+                  (mode == _DiscoveryMode.local ||
+                      target.address == sender.address),
+            )) {
+              continue;
+            }
+            final payload = utf8.decode(sender.data, allowMalformed: true);
             _logger.fine(
               'DIRECT_STAGE[discovery.response.received] '
               'from=${datagram.address.address}:${datagram.port} '
@@ -374,7 +435,11 @@ class LanServerDiscoveryService {
             final normalizedMetadata = localModsOnly
                 ? <String, dynamic>{
                     ...decoded,
-                    'modSync': {'enabled': false},
+                    'modSync': {
+                      'enabled': false,
+                      if (modSyncEnabled)
+                        'manifestSha256': rawModSync['manifestSha256'],
+                    },
                   }
                 : _withPublicModSyncBaseUrl(decoded, publicModSyncBaseUrl);
             final server = mode == _DiscoveryMode.endpoint
@@ -393,12 +458,15 @@ class LanServerDiscoveryService {
                     normalizedMetadata,
                     datagram.address.address,
                   );
-            _registry.remember(server);
+            if (localModsOnly && modSyncEnabled && server.mods.isNotEmpty) {
+              server.meta[LanServerMetadata.modPackageKey] = '1';
+            }
             final existing = discovered[server.id];
             if (existing == null ||
                 (existing.ip == InternetAddress.loopbackIPv4.address &&
                     server.ip != InternetAddress.loopbackIPv4.address)) {
               discovered[server.id] = server;
+              if (direct && !received.isCompleted) received.complete();
               _logger.info(
                 'DIRECT_STAGE[discovery.server.accepted] '
                 'id=${server.id} ip=${server.ip} port=${server.port} '
@@ -439,7 +507,19 @@ class LanServerDiscoveryService {
         socket.send(legacyProbe, target.address, target.port);
       }
 
-      await Future<void>.delayed(timeout);
+      if (direct) {
+        final target = targets.single;
+        final retry = Timer(timeout ~/ 3, () {
+          discoverySocket.send(correlatedProbe, target.address, target.port);
+        });
+        try {
+          await received.future.timeout(timeout, onTimeout: () {});
+        } finally {
+          retry.cancel();
+        }
+      } else {
+        await Future<void>.delayed(timeout);
+      }
     } on Object catch (error, stackTrace) {
       _logger
         ..warning('DIRECT_STAGE[discovery.error] error=$error')
@@ -462,7 +542,6 @@ class LanServerDiscoveryService {
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
 
-    _registry.rememberAll(servers);
     return servers;
   }
 

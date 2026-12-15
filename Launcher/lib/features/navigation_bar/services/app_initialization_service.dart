@@ -4,11 +4,9 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
-import 'package:kyber_launcher/core/services/module_version_service.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/core/services/process_info.dart';
 import 'package:kyber_launcher/core/services/rich_presence.dart';
-import 'package:kyber_launcher/core/services/storage_helper.dart';
 import 'package:kyber_launcher/core/services/taskbar_icon_helper.dart';
 import 'package:kyber_launcher/core/services/windows_utils.dart';
 import 'package:kyber_launcher/features/events/providers/event_cubic.dart';
@@ -22,7 +20,6 @@ import 'package:kyber_launcher/features/navigation_bar/dialogs/disable_comp_mode
 import 'package:kyber_launcher/features/navigation_bar/helper/protocol_helper.dart';
 import 'package:kyber_launcher/features/nexusmods/widgets/graphql_provider.dart';
 import 'package:kyber_launcher/features/server_moderation/providers/moderation_servers_cubit.dart';
-import 'package:kyber_launcher/features/settings/dialogs/update_dialog.dart';
 import 'package:kyber_launcher/features/setup/dialogs/open_beta_dialog.dart';
 import 'package:kyber_launcher/features/setup/dialogs/rules_dialog.dart';
 import 'package:kyber_launcher/features/stats/providers/stats_cubit.dart';
@@ -56,8 +53,6 @@ class AppInitializationService {
       initializeDedicated(context);
 
   static Future<void> startServices(BuildContext context) async {
-    await StorageHelper.saveCurrentVersion();
-
     if (!context.mounted) return;
 
     context.read<ModerationServersCubit>();
@@ -74,7 +69,6 @@ class AppInitializationService {
     await ProtocolHelper.initialize();
 
     await _checkCompatibilityMode(context);
-    await _checkForUpdates(context);
     await showOpenBetaDialog(context);
     await showRulesDialog(context);
     await _showPlatformWarnings();
@@ -85,8 +79,6 @@ class AppInitializationService {
   }
 
   static Future<void> startDedicatedServices(BuildContext context) async {
-    await StorageHelper.saveCurrentVersion();
-
     if (!context.mounted) return;
 
     _showModLoadNotification(context);
@@ -123,18 +115,6 @@ class AppInitializationService {
         builder: (_) => const DisableCompModeDialog(),
       );
       exit(0);
-    }
-  }
-
-  static Future<void> _checkForUpdates(BuildContext context) async {
-    final update = await ModuleVersionService().updateAvailable(
-      module: VersionModule.installer,
-    );
-    if (update && context.mounted) {
-      await showKyberDialog(
-        context: context,
-        builder: (_) => const UpdateDialog(),
-      );
     }
   }
 

@@ -7,6 +7,57 @@ import 'package:kyber_launcher/features/mods/extensions/frosty_collection_extens
 import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/main.dart';
+import 'package:path/path.dart' as p;
+
+String modPathKey(String path) {
+  if (p.isAbsolute(path)) {
+    path = p.relative(path, from: ModService.getBasePath());
+  }
+  return p.posix.normalize(path.replaceAll(r'\', '/')).toLowerCase();
+}
+
+class LocalModIndex {
+  LocalModIndex(Iterable<FrostyMod> mods) {
+    for (final mod in mods) {
+      _paths.update(modPathKey(mod.filename), (_) => null, ifAbsent: () => mod);
+      _names.update(
+        (mod.details.name, mod.details.version),
+        (_) => null,
+        ifAbsent: () => mod,
+      );
+    }
+  }
+
+  // Duplicate identities stay ambiguous until a collection specifies an exact path.
+  final _paths = <String, FrostyMod?>{};
+  final _names = <(String, String), FrostyMod?>{};
+  FrostyMod? atPath(String path) => _paths[modPathKey(path)];
+  FrostyMod? resolve(CollectionMod mod) {
+    final path = mod.filename;
+    return path == null || path.isEmpty
+        ? _names[(mod.name, mod.version)]
+        : atPath(path);
+  }
+}
+
+extension LocalModReference on CollectionMod {
+  bool references(FrostyMod mod, Iterable<FrostyMod> available) {
+    final path = filename;
+    if (path == null || path.isEmpty) return resolveLocal(available) == mod;
+    return modPathKey(path) == modPathKey(mod.filename);
+  }
+
+  FrostyMod? resolveLocal(Iterable<FrostyMod> available) {
+    final path = filename;
+    if (path != null && path.isNotEmpty) {
+      final key = modPathKey(path);
+      return available.where((m) => modPathKey(m.filename) == key).singleOrNull;
+    }
+    return available
+        .where((m) => m.details.name == name && m.details.version == version)
+        .singleOrNull;
+  }
+}
 
 extension LocalMods on ModCollectionMetaData {
   List<String> getModPaths({bool excludeCollectionMods = false}) {
@@ -31,30 +82,8 @@ extension LocalMods on ModCollectionMetaData {
       return true;
     }
 
-    final localMods = sl.get<ModService>().mods;
-    final mods = <FrostyMod>[];
-    for (final mod in getLocalMods()) {
-      if (!mod!.isCollection) {
-        mods.add(mod);
-      } else {
-        for (final collectionMod in mod.getMods()!) {
-          final mod = localMods
-              .where((e) => e.filename == collectionMod)
-              .firstOrNull;
-          if (mod != null) {
-            mods.add(mod);
-          }
-        }
-      }
-    }
-
-    return mods
-        .where(
-          (e) =>
-              e.details.name == mod.details.name &&
-              e.details.version == mod.details.version,
-        )
-        .isNotEmpty;
+    final key = modPathKey(mod.filename);
+    return getModPaths().any((path) => modPathKey(path) == key);
   }
 
   ModData getInterfaceData() {
@@ -86,31 +115,15 @@ extension LocalMods on ModCollectionMetaData {
     bool onlyGameplay = false,
     bool expandCollections = false,
     bool expandGameplayCollections = true,
+    LocalModIndex? index,
   }) {
-    final localMods = [
-      ...sl.get<ModService>().mods,
-      ...sl.get<ModService>().hiddenMods,
-    ];
-    final mods = <FrostyMod?>[];
-    for (final mod in this.mods) {
-      if (mod.filename != null) {
-        final localMod = localMods
-            .where((x) => x.filename == mod.filename)
-            .firstOrNull;
-        if (localMod != null) {
-          mods.add(localMod);
-          continue;
-        }
-      }
-
-      final localMod = localMods
-          .where(
-            (x) =>
-                x.details.name == mod.name && x.details.version == mod.version,
-          )
-          .firstOrNull;
-      mods.add(localMod);
-    }
+    final library =
+        index ??
+        LocalModIndex([
+          ...sl.get<ModService>().mods,
+          ...sl.get<ModService>().hiddenMods,
+        ]);
+    final mods = [for (final mod in this.mods) library.resolve(mod)];
 
     if (expandCollections) {
       for (final collection in List<FrostyMod?>.from(
@@ -124,9 +137,7 @@ extension LocalMods on ModCollectionMetaData {
         ),
       )) {
         final modPaths = collection?.getMods();
-        final collectionMods = modPaths
-            ?.map((e) => localMods.where((x) => e == x.filename).firstOrNull)
-            .toList();
+        final collectionMods = modPaths?.map(library.atPath).toList();
         if (collectionMods != null) {
           final collectionIndex = mods.indexOf(collection);
           mods.insertAll(collectionIndex, collectionMods);

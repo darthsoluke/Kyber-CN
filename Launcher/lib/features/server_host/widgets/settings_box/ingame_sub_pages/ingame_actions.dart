@@ -18,6 +18,18 @@ class IngameActions extends StatelessWidget {
     return KyberTable(
       itemStyle: const TextStyle(fontSize: 17),
       items: [
+        if (context.select((ModerationCubit c) => c.state.localControl))
+          _buttonItem(
+            context,
+            title: l10n.text('host.ingame.refreshServerState'),
+            text: l10n.text('common.refresh'),
+            onClick: () async {
+              final cubit = context.read<ModerationCubit>();
+              if (cubit.state.localControl) {
+                await cubit.refreshLocalState();
+              }
+            },
+          ),
         _buttonItem(
           context,
           title: l10n.text('host.ingame.startGame'),
@@ -120,17 +132,6 @@ class IngameActions extends StatelessWidget {
           title: l10n.text('host.ingame.swapAllTeams'),
           text: l10n.text('host.ingame.swap'),
           onClick: () => context.read<ModerationCubit>().swapAllTeams(),
-        ),
-        _buttonItem(
-          context,
-          title: l10n.text('host.ingame.refreshServerState'),
-          text: l10n.text('common.refresh'),
-          onClick: () async {
-            final cubit = context.read<ModerationCubit>();
-            if (cubit.state.localControl) {
-              await cubit.refreshLocalState();
-            }
-          },
         ),
       ],
     );

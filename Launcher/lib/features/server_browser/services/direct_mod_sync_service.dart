@@ -8,7 +8,9 @@ import 'package:kyber_launcher/features/mods/helper/mod_helper.dart';
 import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:kyber_launcher/features/server_browser/models/direct_mod_sync_manifest.dart';
 import 'package:kyber_launcher/features/server_browser/models/lan_server_metadata.dart';
+import 'package:kyber_launcher/features/server_browser/services/sakura_frp_discovery_service.dart';
 import 'package:kyber_launcher/injection_container.dart';
+import 'package:kyber_launcher/main.dart' show box;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
@@ -36,18 +38,79 @@ class DirectModSyncService {
 
   final Dio _dio;
   final Logger _logger;
-  final Map<String, _FileDigestCacheEntry> _digestCache = {};
 
+  List<int>? _manifestBytes;
+  List<int> get manifestBytes => _manifestBytes!;
   static const int _maxManifestBytes = 4 * 1024 * 1024;
 
-  Future<DirectModSyncManifest?> fetchManifest(Server server) async {
-    if (server.meta[LanServerMetadata.modSyncEnabledKey] != '1') {
+  DirectModSyncManifest parseManifest(
+    Server server,
+    List<int> bytes,
+    Uri? uri,
+  ) {
+    final expectedHash =
+        server.meta[LanServerMetadata.modSyncManifestSha256Key] ?? '';
+    if (bytes.length > _maxManifestBytes)
+      throw const DirectModSyncException('Mod manifest too large');
+    final actualHash = crypto.sha256.convert(bytes).toString();
+    if (actualHash.toLowerCase() != expectedHash.toLowerCase()) {
+      throw DirectModSyncException(
+        'Server Mod sync manifest hash mismatch. Expected $expectedHash, '
+        'got $actualHash.',
+      );
+    }
+    final json = jsonDecode(utf8.decode(bytes));
+    if (json is! Map<String, dynamic>) {
+      throw const DirectModSyncException(
+        'Server Mod sync manifest is not a JSON object.',
+      );
+    }
+
+    final manifest = DirectModSyncManifest.fromJson(json, manifestUri: uri);
+    for (final serverMod in server.mods) {
+      if (manifest.entriesFor(serverMod).isEmpty) {
+        throw DirectModSyncException(
+          'Server Mod sync manifest is incomplete: '
+          '${serverMod.name} ${serverMod.version} has no files.',
+        );
+      }
+    }
+
+    final groups = server.mods
+        .map((m) => DirectModSyncEntry.groupKeyFor(m.name, m.version))
+        .toSet();
+    if (manifest.entries.any((entry) => !groups.contains(entry.groupKey))) {
+      throw const DirectModSyncException('Unexpected Mod manifest group');
+    }
+    _manifestBytes = bytes;
+    return manifest;
+  }
+
+  Future<DirectModSyncManifest?> fetchManifest(
+    Server server, {
+    Uri? approvedMirror,
+  }) async {
+    if (approvedMirror != null &&
+        (server.meta[LanServerMetadata.modMirrorKey] !=
+                approvedMirror.toString() ||
+            server.meta[LanServerMetadata.modPackageKey] != '1' ||
+            SakuraFrpDiscoveryService.parseModMirror(
+                  approvedMirror.toString(),
+                ) !=
+                approvedMirror ||
+            approvedMirror.host == _normalizeHost(server.ip))) {
+      throw const DirectModSyncException('Invalid external Mod manifest');
+    }
+    if (approvedMirror == null &&
+        server.meta[LanServerMetadata.modSyncEnabledKey] != '1') {
       _logger.info('MOD_SYNC[client.skip] reason=disabled server=${server.id}');
       return null;
     }
 
     final manifestUrl =
-        server.meta[LanServerMetadata.modSyncManifestUrlKey]?.trim() ?? '';
+        approvedMirror?.toString() ??
+        server.meta[LanServerMetadata.modSyncManifestUrlKey]?.trim() ??
+        '';
     if (manifestUrl.isEmpty) {
       throw const DirectModSyncException(
         'Server enabled Mod sync but did not advertise a manifest URL.',
@@ -63,7 +126,8 @@ class DirectModSyncService {
         'Server advertised an invalid Mod sync manifest URL: $manifestUrl',
       );
     }
-    if (_normalizeHost(uri.host) != _normalizeHost(server.ip)) {
+    if (approvedMirror == null &&
+        _normalizeHost(uri.host) != _normalizeHost(server.ip)) {
       throw DirectModSyncException(
         'Server Mod sync host does not match the selected server: '
         '${uri.host} != ${server.ip}',
@@ -79,7 +143,7 @@ class DirectModSyncService {
     }
 
     try {
-      _logger.info('MOD_SYNC[client.manifest.fetch] url=$manifestUrl');
+      _logger.info('MOD_SYNC[client.manifest.fetch] host=${uri.host}');
       final response = await _dio.get<ResponseBody>(
         manifestUrl,
         options: Options(
@@ -108,32 +172,9 @@ class DirectModSyncService {
           'Server Mod sync manifest is empty: $manifestUrl',
         );
       }
-      final actualHash = crypto.sha256.convert(bytes).toString();
-      if (actualHash.toLowerCase() != expectedHash.toLowerCase()) {
-        throw DirectModSyncException(
-          'Server Mod sync manifest hash mismatch. Expected $expectedHash, '
-          'got $actualHash.',
-        );
-      }
-      final json = jsonDecode(utf8.decode(bytes));
-      if (json is! Map<String, dynamic>) {
-        throw const DirectModSyncException(
-          'Server Mod sync manifest is not a JSON object.',
-        );
-      }
-
-      final manifest = DirectModSyncManifest.fromJson(json, manifestUri: uri);
-      for (final serverMod in server.mods) {
-        if (manifest.entriesFor(serverMod).isEmpty) {
-          throw DirectModSyncException(
-            'Server Mod sync manifest is incomplete: '
-            '${serverMod.name} ${serverMod.version} has no files.',
-          );
-        }
-      }
-
+      final manifest = parseManifest(server, bytes, uri);
       _logger.info(
-        'MOD_SYNC[client.manifest.ready] url=$manifestUrl '
+        'MOD_SYNC[client.manifest.ready] host=${uri.host} '
         'files=${manifest.entries.length}',
       );
       return manifest;
@@ -171,17 +212,8 @@ class DirectModSyncService {
       return false;
     }
 
-    final basePath = ModService.getBasePath();
     for (final entry in entries) {
-      final exactFile = File(
-        p.joinAll([basePath, ...p.posix.split(entry.relativePath)]),
-      );
-      if (await _matchesHash(
-        exactFile,
-        entry.sha256,
-        entry.fileSize,
-        forceRehash: forceRehash,
-      )) {
+      if (await hasFile(entry, forceRehash: forceRehash)) {
         continue;
       }
       _logger.info(
@@ -194,37 +226,62 @@ class DirectModSyncService {
     return true;
   }
 
+  Future<bool> hasFile(DirectModSyncEntry entry, {bool forceRehash = false}) =>
+      _matchesHash(
+        File(
+          p.joinAll([
+            ModService.getBasePath(),
+            ...p.posix.split(entry.loadPath),
+          ]),
+        ),
+        entry.sha256,
+        entry.fileSize,
+        forceRehash: forceRehash,
+      );
+
+  // This index only shortens preflight. Launch always verifies the file bytes.
+  Future<String> fileDigest(
+    File file, {
+    bool forceRehash = false,
+    FileStat? snapshot,
+  }) async {
+    final stat = snapshot ?? await file.stat();
+    final key =
+        'mod-digest-${crypto.sha256.convert(utf8.encode(p.normalize(file.absolute.path)))}';
+    final modified = stat.modified.microsecondsSinceEpoch;
+    final cached = box.get(key) as List?;
+    if (!forceRehash &&
+        cached != null &&
+        cached[0] == stat.size &&
+        cached[1] == modified)
+      return cached[2] as String;
+    final digest = (await crypto.sha256.bind(file.openRead()).first).toString();
+    final current = await file.stat();
+    if (current.size != stat.size || current.modified != stat.modified)
+      throw const DirectModSyncException(
+        'Mod file changed during verification',
+      );
+    if (cached == null ||
+        cached[0] != stat.size ||
+        cached[1] != modified ||
+        cached[2] != digest) {
+      await box.put(key, [stat.size, modified, digest]);
+    }
+    return digest;
+  }
+
   Future<bool> _matchesHash(
     File file,
     String expectedHash,
     int expectedSize, {
     required bool forceRehash,
   }) async {
-    if (!file.existsSync()) {
-      return false;
-    }
-
     final stat = await file.stat();
     if (stat.size != expectedSize) {
       return false;
     }
-    final cacheKey = p.normalize(file.path).toLowerCase();
-    final cached = _digestCache[cacheKey];
-    late final String digest;
-    if (!forceRehash &&
-        cached != null &&
-        cached.length == stat.size &&
-        cached.modified == stat.modified) {
-      digest = cached.sha256;
-    } else {
-      digest = (await crypto.sha256.bind(file.openRead()).first).toString();
-      _digestCache[cacheKey] = _FileDigestCacheEntry(
-        length: stat.size,
-        modified: stat.modified,
-        sha256: digest,
-      );
-    }
-    return digest.toLowerCase() == expectedHash.toLowerCase();
+    return await fileDigest(file, forceRehash: forceRehash, snapshot: stat) ==
+        expectedHash;
   }
 
   static String _normalizeHost(String value) {
@@ -234,16 +291,4 @@ class DirectModSyncService {
     }
     return host;
   }
-}
-
-class _FileDigestCacheEntry {
-  const _FileDigestCacheEntry({
-    required this.length,
-    required this.modified,
-    required this.sha256,
-  });
-
-  final int length;
-  final DateTime modified;
-  final String sha256;
 }

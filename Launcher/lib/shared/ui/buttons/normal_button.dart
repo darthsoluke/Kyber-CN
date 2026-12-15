@@ -153,12 +153,14 @@ class _NormalButtonState extends State<NormalButton>
                     duration: const Duration(milliseconds: 150),
                     color: hover ? kActiveColor : kButtonBorder,
                   ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: widget.label,
                   ),
-                  child: widget.label,
                 ),
               ],
             ),

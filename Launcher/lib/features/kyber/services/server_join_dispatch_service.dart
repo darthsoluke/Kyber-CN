@@ -1,4 +1,6 @@
 import 'package:kyber/kyber.dart';
+import 'package:kyber_collection/kyber_collection.dart';
+import 'package:kyber_launcher/features/mod_collections/providers/mod_collection_cubit.dart';
 import 'package:kyber_launcher/core/routing/app_router.dart';
 import 'package:kyber_launcher/features/kyber/services/server_join_confirmation_service.dart';
 import 'package:kyber_launcher/features/kyber/services/server_join_collection_service.dart';
@@ -14,6 +16,19 @@ class ServerJoinDispatchService {
     : _logger = logger ?? Logger('server_join_dispatch');
 
   final Logger _logger;
+
+  static bool sameLoadOrder(List<FrostyMod> active, List<FrostyMod> requested) {
+    if (active.length != requested.length) return false;
+    for (var i = 0; i < active.length; ++i) {
+      final current = active[i];
+      final next = requested[i];
+      if (modPathKey(current.filename) != modPathKey(next.filename) ||
+          current.details.name != next.details.name ||
+          current.details.version != next.details.version)
+        return false;
+    }
+    return true;
+  }
 
   Future<void> dispatch({
     required ServerJoinPlan plan,
@@ -37,6 +52,8 @@ class ServerJoinDispatchService {
     if (clientInstance == null) {
       _logger.info('LAN_STAGE[join.dispatch.launch_game]');
       final result = await showKyberDialog<MaximaLaunchResult>(
+        barrierDismissible: false,
+        dismissWithEsc: false,
         context: navigatorKey.currentContext!,
         builder: (_) => MaximaStartGameDialog(
           mods: bundle.launchMods,
@@ -46,6 +63,7 @@ class ServerJoinDispatchService {
           ),
         ),
       );
+      if (result?.cancelled == true) return;
       if (result?.success != true) {
         _logger.warning(
           'DIRECT_STAGE[join.dispatch.launch_game.failed] '
@@ -59,15 +77,13 @@ class ServerJoinDispatchService {
       return;
     }
 
-    if (requireFreshModLoad) {
+    if (requireFreshModLoad ||
+        !sameLoadOrder(clientInstance.mods, bundle.launchMods)) {
       _logger.warning(
         'MOD_SYNC[join.dispatch.blocked] reason=running_client_stale_mods '
         'pid=${clientInstance.pid}',
       );
-      throw StateError(
-        'This server uses server-hosted Mods. Close the running BFII client '
-        'and join again so the verified Mod files can be loaded at startup.',
-      );
+      throw StateError('Running game mod mismatch');
     }
 
     _logger.info('LAN_STAGE[join.dispatch.live_rpc]');

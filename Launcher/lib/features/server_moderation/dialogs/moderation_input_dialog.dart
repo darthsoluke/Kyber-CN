@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/shared/ui/ui.dart';
@@ -48,7 +49,7 @@ class _ModerationInputDialogState extends State<ModerationInputDialog> {
           onPressed: () {
             Navigator.of(context).pop();
           },
-          text: 'Cancel',
+          text: context.l10n.text('common.cancel'),
         ),
         KyberButton(
           onPressed: () {

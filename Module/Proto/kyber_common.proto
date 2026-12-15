@@ -16,6 +16,8 @@ message ServerPlayer {
   string name = 2;
   // 1 = light side, 2 = dark side
   uint32 teamId = 3;
+  uint32 localSession = 4;
+  bool localModerator = 5;
 }
 
 message KyberPlayer {

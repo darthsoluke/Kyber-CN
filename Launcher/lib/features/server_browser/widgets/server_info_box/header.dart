@@ -40,9 +40,9 @@ class ServerButtonRow extends StatelessWidget {
                   .getPreferredServer()
             : context.read<ServerBrowserCubit>().state.selectedServer!
                   as Server);
-    final state = onServerSelected != null
-        ? null
-        : context.watch<ServerBrowserCubit>().state;
+    final joining =
+        onServerSelected == null &&
+        context.select((ServerBrowserCubit c) => c.state.joiningServer != null);
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -55,8 +55,8 @@ class ServerButtonRow extends StatelessWidget {
             );
             final serverHostedMods =
                 server.meta[LanServerMetadata.modSyncEnabledKey] == '1';
-            var disabled = false;
-            if (onServerSelected == null && !installed) {
+            var disabled = joining;
+            if (!disabled && onServerSelected == null && !installed) {
               disabled = !ServerBrowserHelper.canJoinServer(
                 context,
                 server: server,
@@ -65,6 +65,7 @@ class ServerButtonRow extends StatelessWidget {
             }
 
             return KyberButton(
+              tone: KyberButtonTone.primary,
               onPressed:
                   onServerSelected ??
                   (!disabled
@@ -74,6 +75,8 @@ class ServerButtonRow extends StatelessWidget {
                       : null),
               text: onServerSelected != null
                   ? l10n.text('host.moderate')
+                  : server.meta[LanServerMetadata.modPackageKey] == '1'
+                  ? l10n.text('serverBrowser.verifyModsAndJoin')
                   : serverHostedMods && installed
                   ? l10n.text('serverBrowser.verifyModsAndJoin')
                   : serverHostedMods
@@ -86,7 +89,8 @@ class ServerButtonRow extends StatelessWidget {
         ),
         if (onPageChanged != null &&
             (server.description.isNotEmpty ||
-                state?.selectedServer is ServerGroup))
+                context.read<ServerBrowserCubit>().state.selectedServer
+                    is ServerGroup))
           SizedBox(
             height: 35,
             width: 200,

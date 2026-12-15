@@ -10,8 +10,45 @@ import 'package:kyber_launcher/features/server_browser/helpers/lan_server_helper
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:logging/logging.dart';
 
-class KyberStatusCubit extends Cubit<KyberStatusState> {
+class ServerJoinSignal {
+  ServerJoinSignal({bool switching = false}) : _leavingPrevious = switching;
+
+  bool _leavingPrevious;
   bool joined = false;
+  bool _disconnected = false;
+
+  void onJoined() {
+    _leavingPrevious = false;
+    joined = true;
+  }
+
+  void onLeft() {
+    joined = false;
+    // OnServerLeft carries no ID. A live switch can first leave the old room.
+    if (_leavingPrevious) {
+      _leavingPrevious = false;
+      return;
+    }
+    _disconnected = true;
+  }
+
+  void checkConnection() {
+    if (_disconnected) {
+      throw StateError('BFII disconnected before joining the server.');
+    }
+  }
+
+  bool confirmed({required String targetId, required String? clientId}) {
+    checkConnection();
+    if (clientId != targetId) return false;
+    _leavingPrevious = false;
+    return joined;
+  }
+}
+
+class KyberStatusCubit extends Cubit<KyberStatusState> {
+  ServerJoinSignal joinSignal = ServerJoinSignal();
+  bool get joined => joinSignal.joined;
 
   KyberStatusCubit() : super(KyberStatusInitial()) {
     _statusTimer = Timer.periodic(
@@ -71,7 +108,7 @@ class KyberStatusCubit extends Cubit<KyberStatusState> {
         sl.get<RichPresence>().clearPresence();
       }
 
-      joined = false;
+      joinSignal.joined = false;
 
       return emit(KyberStatusInitial());
     }

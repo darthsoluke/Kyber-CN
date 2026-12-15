@@ -35,6 +35,7 @@ final class DedicatedServerRuntimeService {
     required List<FrostyMod> gameplayMods,
     required List<String> gameArgs,
     required String? credentials,
+    Future<void> Function()? onStarted,
   }) async {
     _validateGameExecutable(gamePath);
     final runtimeFiles = _resolveRuntimeFiles(modulePath);
@@ -51,6 +52,7 @@ final class DedicatedServerRuntimeService {
           credentials: credentials,
         );
         pid = hostPid;
+        await onStarted?.call();
       } catch (e) {
         throw DedicatedServerRuntimeException(
           'Failed to start BFII host-server process: ${_formatStartError(e)}',

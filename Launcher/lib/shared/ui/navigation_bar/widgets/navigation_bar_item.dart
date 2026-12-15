@@ -1,74 +1,71 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:kyber_launcher/shared/ui/navigation_bar/navigation_bar_list.dart';
-import 'package:kyber_launcher/shared/ui/utils/background_blur.dart';
 
 class NavigationBarItem extends StatelessWidget {
   const NavigationBarItem({
     required this.item,
-    required this.onHover,
     required this.onTap,
-    required this.hover,
     required this.active,
-    super.key,
     this.child,
+    super.key,
   });
-
-  final Widget? child;
   final NavigationBarEntry item;
-  final ValueChanged<bool> onHover;
-  final void Function() onTap;
+  final VoidCallback onTap;
   final bool active;
-  final bool hover;
-
+  final Widget? child;
   @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 160,
-      height: 48,
-      child: GestureDetector(
-        onTap: onTap,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          onHover: (_) => onHover(true),
-          onExit: (_) => onHover(false),
-          child: BackgroundBlur(
-            blurColor: active ? kWhiteBackgroundColor : null,
-            blurIntensity: 10,
-            child: Center(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (child != null) child!,
-                  Text(
+  Widget build(BuildContext context) => Semantics(
+    selected: active,
+    child: HoverButton(
+      onPressed: onTap,
+      builder: (context, states) {
+        final hot = states.isHovered || states.isFocused;
+        final speed = KyberMotion.time(context, KyberMotion.response);
+        return AnimatedContainer(
+          duration: speed,
+          curve: KyberMotion.settle,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: states.isPressed
+                ? kActiveColor.withValues(alpha: .2)
+                : active
+                ? kWhiteBackgroundColor.withValues(alpha: .68)
+                : hot
+                ? const Color(0x553d4b54)
+                : const Color(0x77080d10),
+            border: const Border(left: BorderSide(color: decoColor)),
+          ),
+          child: AnimatedDefaultTextStyle(
+            duration: speed,
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              fontFamily: FontFamily.battlefrontUI,
+              fontSize: 19,
+              color: hot
+                  ? kActiveColor
+                  : active
+                  ? Colors.white
+                  : kInactiveColor,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ?child,
+                Flexible(
+                  child: Text(
                     item.title.toUpperCase(),
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontFamily: FontFamily.battlefrontUI,
-                      fontSize: 20,
-                      color: hover
-                          ? kActiveColor
-                          : active
-                          ? kWhiteColor
-                          : kInactiveColor,
-                      shadows: hover
-                          ? [
-                              Shadow(
-                                color: kActiveColor.withOpacity(.6),
-                                blurRadius: 255,
-                              ),
-                            ]
-                          : null,
-                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  if (child != null) const SizedBox(width: 15),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
-        ),
-      ),
-    );
-  }
+        );
+      },
+    ),
+  );
 }

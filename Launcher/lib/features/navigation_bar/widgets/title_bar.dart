@@ -1,5 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:kyber_launcher/gen/assets.gen.dart';
+import 'package:kyber_launcher/core/config/colors.dart';
+import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:window_manager/window_manager.dart';
 
 class TitleBar extends StatelessWidget {
@@ -9,10 +10,26 @@ class TitleBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return DragToMoveArea(
       child: Padding(
-        padding: const EdgeInsets.only(top: 10),
+        padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
           children: [
-            Assets.icons.betaIcon.svg(height: 20),
+            Text.rich(
+              TextSpan(
+                text: 'KYBER',
+                children: [
+                  TextSpan(
+                    text: 'CN',
+                    style: TextStyle(color: kActiveColor),
+                  ),
+                ],
+              ),
+              style: const TextStyle(
+                fontFamily: FontFamily.battlefrontUI,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                fontSize: 18,
+              ),
+            ),
             const Spacer(),
           ],
         ),

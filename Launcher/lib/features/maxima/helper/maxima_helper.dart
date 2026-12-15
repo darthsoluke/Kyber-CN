@@ -175,8 +175,7 @@ class MaximaHelper {
 
     if (initializeRequest.startupCommands.isNotEmpty) {
       _logger.fine(
-        'Starting game with startup commands: '
-        '${initializeRequest.startupCommands}',
+        'Startup command count: ${initializeRequest.startupCommands.length}',
       );
     }
 
@@ -186,6 +185,8 @@ class MaximaHelper {
     }
 
     final launchResult = await showKyberDialog<MaximaLaunchResult>(
+      barrierDismissible: false,
+      dismissWithEsc: false,
       context: context,
       builder: (_) => MaximaStartGameDialog(
         initializeRequest: initializeRequest,
@@ -248,6 +249,7 @@ class MaximaHelper {
     }
 
     await maxima.startMaxima(dummyAuthStorage: dedicatedServerMode);
+    await maxima.checkService();
     _logger.info(
       'DIRECT_STAGE[maxima.start_game.service.ready] '
       'dedicated=$dedicatedServerMode offlineDirect=$offlineDirectMode',
@@ -257,8 +259,10 @@ class MaximaHelper {
       throw StateError('A game client is already running.');
     }
 
+    ProcessEnv.delete('KYBER_LAN_PLAYER_NAME');
     if (offlineDirectMode && !dedicatedServerMode) {
-      await maxima.loginFlow();
+      final player = await maxima.loginFlow();
+      ProcessEnv.set('KYBER_LAN_PLAYER_NAME', player.displayName.trim());
       gamePath ??= sl.get<DedicatedHostUserConfigService>().detectGamePath();
     }
     final kyberService = sl.get<KyberGRPCService>();

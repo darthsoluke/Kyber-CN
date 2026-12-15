@@ -9,7 +9,8 @@ import 'package:kyber_launcher/core/config/strings.dart';
 import 'package:kyber_launcher/core/routing/app_router.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
-import 'package:kyber_launcher/features/download_manager/models/download_link_type.dart' as dl;
+import 'package:kyber_launcher/features/download_manager/models/download_link_type.dart'
+    as dl;
 import 'package:kyber_launcher/features/download_manager/models/download_request.dart';
 import 'package:kyber_launcher/features/download_manager/providers/download_manager_cubit.dart';
 import 'package:kyber_launcher/features/download_manager/services/download_orchestrator.dart';
@@ -39,7 +40,10 @@ class ProtocolHelper {
     await protocolHandler.register('nxm');
   }
 
+  static bool _initialHandled = false;
   static Future<void> initialize() async {
+    if (_initialHandled || !Preferences.general.setup) return;
+    _initialHandled = true;
     final initialUrl = await protocolHandler.getInitialUrl();
     if (Preferences.general.setup && initialUrl != null) {
       await ProtocolHelper.handleCall(initialUrl);
@@ -94,12 +98,10 @@ class ProtocolHelper {
 
       final uri = Uri.parse(url);
       if (uri.scheme == 'nxm') {
-        Logger.root.info('Received nxm protocol url: $url');
-
         final gameId = uri.host;
         if (gameId != 'starwarsbattlefront22017') {
           Logger.root.severe(
-            'error: unsupported game id: $gameId... trying to redirect to vortex',
+            'Unsupported nxm game, redirecting to Vortex',
           );
 
           if (!Platform.isWindows) {
@@ -125,7 +127,8 @@ class ProtocolHelper {
         }
 
         final modId = uri.pathSegments[1];
-        final fileId = uri.pathSegments.last;
+        final fileId = int.parse(uri.pathSegments.last);
+        Logger.root.info('Received nxm download fileId=$fileId');
         final service = sl.get<NexusModsService>();
         if (service.apiToken == null) {
           NotificationService.showNotification(
@@ -151,8 +154,8 @@ class ProtocolHelper {
           await sl.get<DownloadOrchestrator>().enqueueDownload(request);
         } catch (exception, stackTrace) {
           Logger.root.severe(
-            'error: failed to get download link',
-            exception,
+            'Failed to get download link for fileId=$fileId',
+            exception.runtimeType,
             stackTrace,
           );
           return;
@@ -172,7 +175,7 @@ class ProtocolHelper {
       }
 
       if (!_supportedUrls.contains(uri.host)) {
-        Logger.root.severe('error: unsupported protocol: $uri');
+        Logger.root.severe('Unsupported protocol action');
         return;
       }
 
@@ -232,9 +235,9 @@ class ProtocolHelper {
           );
       }
 
-      Logger.root.info('Received protocol url: $url');
+      Logger.root.info('Handled protocol action: ${uri.host}');
     } catch (e, s) {
-      Logger.root.severe('error: failed to handle protocol url', e, s);
+      Logger.root.severe('Failed to handle protocol URL', e.runtimeType, s);
     }
   }
 

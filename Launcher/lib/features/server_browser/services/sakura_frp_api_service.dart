@@ -14,6 +14,21 @@ class SakuraFrpApiService {
 
   final Dio? _dio;
 
+  static bool sessionExpired(Object error) =>
+      error is DioException &&
+      (error.response?.statusCode == 401 ||
+          (error.response?.statusCode == 403 &&
+              error.requestOptions.path == '/user/info'));
+
+  static Duration? retryAfter(Object error) {
+    if (error is! DioException || error.response?.statusCode != 429) {
+      return null;
+    }
+    final value = error.response!.headers.value('retry-after');
+    final seconds = int.tryParse(value ?? '');
+    return Duration(seconds: seconds == null || seconds < 1 ? 30 : seconds);
+  }
+
   Future<SakuraAccount> account() async {
     final result = await (await _client()).get<Map<String, dynamic>>(
       '/user/info',

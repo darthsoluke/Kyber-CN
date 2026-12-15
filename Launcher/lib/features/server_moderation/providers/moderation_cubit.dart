@@ -35,6 +35,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   Timer? _keepAliveTimer;
   Timer? _localPollTimer;
   int _localPollFailures = 0;
+  int _controlGeneration = 0;
 
   ReplaySubject<(int, int)>? botChangeStream;
 
@@ -192,6 +193,13 @@ class ModerationCubit extends Cubit<ModerationServerState> {
     );
   }
 
+  void toggleSessionModerator(ServerPlayer player) {
+    if (!state.localControl || player.localSession == 0) return;
+    sendCommand(
+      '/Kyber.LocalModerator ${player.localSession} ${player.localModerator ? 0 : 1}',
+    );
+  }
+
   void swapTeam(ServerPlayer player) {
     _logger.info('Swapping team for player ${player.id}');
 
@@ -281,6 +289,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   }
 
   void unloadServer() {
+    _controlGeneration++;
     _logger.info('Unloading server');
 
     unawaited(_channel?.sink.close());
@@ -309,11 +318,14 @@ class ModerationCubit extends Cubit<ModerationServerState> {
       return;
     }
 
+    final generation = ++_controlGeneration;
     await _channel?.sink.close();
+    if (isClosed || generation != _controlGeneration) return;
     _keepAliveTimer?.cancel();
     _localPollTimer?.cancel();
 
-    final id = serverId ?? state.id;
+    final external = sl.get<ExternalDedicatedHostService>().state;
+    final id = serverId ?? (external.isRunning ? null : state.id);
     final shouldUseLocalControl =
         localControlClient != null &&
         (id == null || id.isEmpty || LanServerHelper.isLanServerId(id));
@@ -435,7 +447,10 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   ClientGRPCService? _resolveLocalControlClient() {
     final externalState = sl.get<ExternalDedicatedHostService>().state;
     if (!externalState.isRunning) {
-      return sl.get<MaximaInstanceService>().serverControlInstance?.clientService;
+      return sl
+          .get<MaximaInstanceService>()
+          .serverControlInstance
+          ?.clientService;
     }
 
     final port = externalState.interfacePort ?? 19103;
@@ -465,13 +480,20 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   }
 
   Future<void> _selectLocalServer({String? requestedId}) async {
+    final generation = _controlGeneration;
     try {
       final client = _resolveLocalControlClient();
       if (client == null) {
         throw StateError('Local dedicated server control instance is missing.');
       }
 
-      final data = await client.commonClient.getInfo(Empty());
+      final data = await client.commonClient
+          .getInfo(Empty())
+          .timeout(const Duration(seconds: 3));
+      if (isClosed ||
+          generation != _controlGeneration ||
+          client != _resolveLocalControlClient())
+        return;
       if (!data.hasServer()) {
         throw StateError(
           'Local dedicated server is not exposing server state.',
@@ -497,6 +519,7 @@ class ModerationCubit extends Cubit<ModerationServerState> {
       _startLocalPolling();
       await _enforceLocalBlacklist(data.server.playerList);
     } on Object catch (e, s) {
+      if (isClosed || generation != _controlGeneration) return;
       _logger.severe('Error loading local dedicated server:', e, s);
       NotificationService.error(message: FailureArea.control.describe(e));
       unloadServer();
@@ -535,10 +558,12 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   void _startLocalPolling() {
     _localPollTimer?.cancel();
     _localPollFailures = 0;
+    final generation = _controlGeneration;
     _localPollTimer = Timer.periodic(
       const Duration(seconds: 2),
       (_) => unawaited(
         _refreshLocalState().catchError((Object error, StackTrace stack) {
+          if (isClosed || generation != _controlGeneration) return;
           _localPollFailures++;
           _logger.warning(
             'Local dedicated server refresh failed '
@@ -571,7 +596,15 @@ class ModerationCubit extends Cubit<ModerationServerState> {
       throw StateError('Local dedicated server control instance is missing.');
     }
 
-    final data = await client.commonClient.getInfo(Empty());
+    final generation = _controlGeneration;
+    final data = await client.commonClient
+        .getInfo(Empty())
+        .timeout(const Duration(seconds: 3));
+    if (isClosed ||
+        !state.localControl ||
+        generation != _controlGeneration ||
+        client != _resolveLocalControlClient())
+      return;
     if (!data.hasServer()) {
       throw StateError('Local dedicated server state is unavailable.');
     }
@@ -596,13 +629,15 @@ class ModerationCubit extends Cubit<ModerationServerState> {
     _logger.info('Sending local dedicated command: $command');
     _appendCommand('> $command');
     final client = _resolveLocalControlClient();
-    if (client == null) {
+    if (!state.localControl || client == null) {
       throw StateError('Local dedicated server control instance is missing.');
     }
 
-    await client.commonClient.runCommand(
-      RunCommandRequest(command: command),
-    );
+    await client.commonClient
+        .runCommand(
+          RunCommandRequest(command: command),
+        )
+        .timeout(const Duration(seconds: 3));
 
     if (refreshAfter) {
       await _refreshLocalState();
@@ -615,7 +650,9 @@ class ModerationCubit extends Cubit<ModerationServerState> {
       return;
     }
 
+    final generation = _controlGeneration;
     for (final player in players) {
+      if (isClosed || generation != _controlGeneration) return;
       LocalBlacklistEntry? entry;
       for (final item in entries) {
         if (item.id == player.id) {

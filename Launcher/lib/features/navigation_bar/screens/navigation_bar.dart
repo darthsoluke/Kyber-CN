@@ -25,6 +25,7 @@ import 'package:kyber_launcher/features/navigation_bar/widgets/navigation_conten
 import 'package:kyber_launcher/features/server_browser/providers/ingame_view_cubit.dart';
 import 'package:kyber_launcher/features/server_host/services/external_dedicated_host_service.dart';
 import 'package:kyber_launcher/features/setup/screens/walk_through_setup.dart';
+import 'package:kyber_launcher/features/setup/screens/direct_setup.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
 import 'package:protocol_handler/protocol_handler.dart';
@@ -70,7 +71,7 @@ class _NavigationBarState extends State<NavigationBar>
 
   void _deferredInitialization() {
     Timer.run(() async {
-      if (!context.read<StatusCubit>().state.initialized) return;
+      if (!mounted || !context.read<StatusCubit>().state.initialized) return;
       await _initializeForSelectedMode();
     });
   }
@@ -89,9 +90,9 @@ class _NavigationBarState extends State<NavigationBar>
     if (!mounted) return;
 
     if (isPreventClose && !_confirmingClose) {
-      final dedicatedState = sl.get<ExternalDedicatedHostService>().state;
-      final hasDedicatedState =
-          dedicatedState.status != ExternalDedicatedHostStatus.idle;
+      final hasDedicatedState = sl
+          .get<ExternalDedicatedHostService>()
+          .hasActiveSession;
       if (!sl.get<MaximaInstanceService>().hasInstances && !hasDedicatedState) {
         await windowManager.destroy();
         return;
@@ -137,6 +138,7 @@ class _NavigationBarState extends State<NavigationBar>
   }
 
   Widget _buildContent(ApplicationStatus state) {
+    if (widget.state.uri.path == '/mode') return widget.child;
     return BlocConsumer<LightswitchCubit, LightswitchStatus>(
       listener: _handleApiStatusChange,
       listenWhen: (prev, state) =>
@@ -148,7 +150,9 @@ class _NavigationBarState extends State<NavigationBar>
         }
 
         if (!state.initialized) {
-          return const WalkThroughSetup();
+          return modeState.isDedicatedOnly
+              ? const DirectSetup()
+              : const WalkThroughSetup();
         }
 
         return _buildMainContent();
@@ -160,7 +164,7 @@ class _NavigationBarState extends State<NavigationBar>
     BuildContext context,
     LightswitchStatus apiState,
   ) {
-    if (apiState.status == .down) return;
+    if (apiState.status == .down || widget.state.uri.path == '/mode') return;
     if (context.read<LauncherModeCubit>().state.isDedicatedOnly) return;
 
     final state = context.read<StatusCubit>().state;

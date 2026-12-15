@@ -16,53 +16,16 @@ $ErrorActionPreference = 'Stop'
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-    $OutputDirectory = Join-Path $Root 'CLI\dev_build\windows_dedicated_package'
+    $OutputDirectory = Join-Path $Root 'CLI\build\windows_dedicated_package'
 }
 if ([string]::IsNullOrWhiteSpace($CliBundleDirectory)) {
     $CliBundleDirectory = Join-Path $Root 'CLI\build\cli\windows_x64\bundle'
-    if (!(Test-Path -LiteralPath $CliBundleDirectory -PathType Container)) {
-        $CliBundleDirectory = Join-Path $Root 'CLI\dev_build\cli_bundle\bundle'
-    }
 }
 if ([string]::IsNullOrWhiteSpace($ModulePath)) {
-    $candidateModulePaths = @(
-        (Join-Path $Root 'artifacts\module'),
-        (Join-Path $Root 'Launcher\build\windows\x64\runner\Release\module'),
-        (Join-Path $Root 'Module\bazel-bin'),
-        (Join-Path $Root 'CLI\dev_build\module_runtime')
-    )
-    $validModulePaths = @()
-    foreach ($candidate in $candidateModulePaths) {
-        $candidateKyber = Join-Path $candidate 'Kyber.dll'
-        $candidateVivox = Join-Path $candidate 'vivoxsdk.dll'
-        $candidateAggregation = Join-Path $candidate 'VanillaBundleAggregation.kb'
-        if ((Test-Path -LiteralPath $candidateKyber -PathType Leaf) -and
-            (Test-Path -LiteralPath $candidateVivox -PathType Leaf) -and
-            (Test-Path -LiteralPath $candidateAggregation -PathType Leaf)) {
-            $validModulePaths += [pscustomobject]@{
-                Path = $candidate
-                KyberTime = (Get-Item -LiteralPath $candidateKyber).LastWriteTimeUtc
-            }
-        }
-    }
-
-    if ($validModulePaths.Count -eq 0) {
-        $ModulePath = Join-Path $Root 'CLI\dev_build\module_runtime'
-    } else {
-        $ModulePath = ($validModulePaths | Sort-Object -Property KyberTime -Descending | Select-Object -First 1).Path
-    }
+    $ModulePath = Join-Path $Root 'artifacts\module'
 }
 if ([string]::IsNullOrWhiteSpace($CertificatePath)) {
-    $candidateCertificatePaths = @(
-        (Join-Path $ModulePath 'ca_root.pem'),
-        (Join-Path $Root 'Launcher\build\windows\x64\runner\Release\module\ca_root.pem')
-    )
-    foreach ($candidate in $candidateCertificatePaths) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            $CertificatePath = $candidate
-            break
-        }
-    }
+    $CertificatePath = Join-Path $ModulePath 'ca_root.pem'
 }
 
 function Require-File {
@@ -150,6 +113,11 @@ function Reset-OutputDirectory {
 Require-Directory $CliBundleDirectory 'CLI bundle directory'
 Require-File (Join-Path $CliBundleDirectory 'bin\kyber_cli.exe') 'kyber_cli.exe'
 Require-File (Join-Path $CliBundleDirectory 'lib\rust_lib.dll') 'rust_lib.dll'
+$maximaBin = Join-Path $Root 'CLI\ThirdParty\Maxima\target\release'
+$maximaFiles = @('maxima-bootstrap.exe', 'maxima-service.exe')
+foreach ($name in $maximaFiles) {
+    Require-File (Join-Path $maximaBin $name) $name
+}
 Require-Directory $ModulePath 'Kyber module directory'
 $moduleDllPath = Join-Path $ModulePath 'Kyber.dll'
 Require-File $moduleDllPath 'Kyber.dll'
@@ -179,19 +147,8 @@ Require-File $latestRustRuntime 'CLI Rust runtime'
 Copy-Item -LiteralPath $latestRustRuntime -Destination (Join-Path $cliLibOut 'rust_lib.dll') -Force
 Copy-Item -LiteralPath (Join-Path $cliLibOut 'rust_lib.dll') -Destination (Join-Path $cliBinOut 'rust_lib.dll') -Force
 Require-RustRuntimeMarker -Path (Join-Path $cliBinOut 'rust_lib.dll') -Marker 'kyber_starwarsbattlefrontii.exe'
-$maximaFallbackDirectory = Join-Path $Root 'CLI\dev_build\cli_bundle\bundle\bin'
-foreach ($name in @('maxima-bootstrap.exe', 'maxima-service.exe')) {
-    $target = Join-Path $cliBinOut $name
-    if (Test-Path -LiteralPath $target -PathType Leaf) {
-        continue
-    }
-
-    $source = Join-Path $CliBundleDirectory "bin\$name"
-    if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
-        $source = Join-Path $maximaFallbackDirectory $name
-    }
-    Require-File $source $name
-    Copy-Item -LiteralPath $source -Destination $target -Force
+foreach ($name in $maximaFiles) {
+    Copy-Item -LiteralPath (Join-Path $maximaBin $name) -Destination $cliBinOut -Force
 }
 Copy-Item -LiteralPath (Join-Path $ModulePath 'Kyber.dll') -Destination $moduleOut -Force
 Copy-Item -LiteralPath (Join-Path $ModulePath 'vivoxsdk.dll') -Destination $moduleOut -Force
@@ -399,8 +356,8 @@ Joining machine:
 3. Run `join-server.cmd`.
 
 Network:
-- LAN uses the selected UDP game port and UDP 25249 for room discovery.
-- Mod distribution uses TCP 26212 when enabled. Never publish the management interface.
+- Use the displayed game address. Discovery uses the first available UDP port from 25249 down to 25246.
+- Mod distribution prefers TCP 26212 and selects an available port when needed. Never publish the management interface.
 - All players must use the same package/module build.
 - Local players use loopback and do not need a public tunnel.
 '@

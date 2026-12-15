@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/features/launcher_mode/providers/launcher_mode_cubit.dart';
 import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -17,7 +18,6 @@ import 'package:kyber_launcher/features/server_host/dialogs/dedicated_host_setup
 import 'package:kyber_launcher/features/settings/dialogs/change_background_dialog.dart';
 import 'package:kyber_launcher/features/settings/dialogs/connect_patreon_dialog.dart';
 import 'package:kyber_launcher/features/settings/dialogs/environment_selector.dart';
-import 'package:kyber_launcher/features/settings/dialogs/release_channel_selector_dialog.dart';
 import 'package:kyber_launcher/features/settings/dialogs/reset_token_dialog.dart';
 import 'package:kyber_launcher/features/settings/dialogs/set_token_dialog.dart';
 import 'package:kyber_launcher/features/settings/dialogs/update_dialog.dart';
@@ -28,7 +28,6 @@ import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/main.dart';
 import 'package:kyber_launcher/shared/ui/ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
@@ -38,6 +37,8 @@ class AccountsAndUpdates extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final direct = context.watch<LauncherModeCubit>().state.isDedicatedOnly;
+    final state = direct ? null : context.watch<KyberProxyCubit>().state;
 
     return SuperListView(
       children: [
@@ -45,44 +46,48 @@ class AccountsAndUpdates extends StatelessWidget {
         HiveListener(
           box: box,
           keys: const ['nexusmods_login'],
-          builder: (bx) => BlocBuilder<KyberProxyCubit, KyberProxyState>(
-            builder: (context, state) => KyberTable(
+          builder: (bx) {
+            return KyberTable(
               items: [
-                KyberTableItem.selector(
-                  title: l10n.text('settings.proxy'),
-                  items: state.proxies.map((e) {
-                    final ping = e.ping == 99999
-                        ? l10n.text('common.unavailable')
-                        : '${e.ping}ms';
-                    return KyberSelectorItem<String>(
-                      title: '${e.proxy.name} ($ping)',
-                      value: e.proxy.id,
-                    );
-                  }).toList(),
-                  value: state.selectedProxy,
-                  onChange: (dynamic value) async {
-                    value as String;
-                    context.read<KyberProxyCubit>().selectProxy(value);
-                  },
-                ),
-                KyberTableItem.button(
-                  title: l10n.text('settings.resetKyberToken'),
-                  onClick: () async {
-                    final result = await showKyberDialog<bool?>(
-                      context: context,
-                      builder: (_) => const ResetTokenDialog(),
-                    );
+                if (state != null)
+                  KyberTableItem.selector(
+                    title: l10n.text('settings.proxy'),
+                    items: state.proxies.map((e) {
+                      final ping = e.ping == 99999
+                          ? l10n.text('common.unavailable')
+                          : '${e.ping}ms';
+                      return KyberSelectorItem<String>(
+                        title: '${e.proxy.name} ($ping)',
+                        value: e.proxy.id,
+                      );
+                    }).toList(),
+                    value: state.selectedProxy,
+                    onChange: (dynamic value) async {
+                      value as String;
+                      context.read<KyberProxyCubit>().selectProxy(value);
+                    },
+                  ),
+                if (!direct)
+                  KyberTableItem.button(
+                    title: l10n.text('settings.resetKyberToken'),
+                    onClick: () async {
+                      final result = await showKyberDialog<bool?>(
+                        context: context,
+                        builder: (_) => const ResetTokenDialog(),
+                      );
 
-                    if (result != true) {
-                      return;
-                    }
+                      if (result != true) {
+                        return;
+                      }
 
-                    await sl<KyberGRPCService>().authClient.resetToken(.new());
+                      await sl<KyberGRPCService>().authClient.resetToken(
+                        .new(),
+                      );
 
-                    await context.read<MaximaCubit>().requestLogin();
-                  },
-                  text: l10n.text('common.reset'),
-                ),
+                      await context.read<MaximaCubit>().requestLogin();
+                    },
+                    text: l10n.text('common.reset'),
+                  ),
                 KyberTableItem.button(
                   title: l10n.text('settings.nexusMods'),
                   onClick: () async {
@@ -128,153 +133,136 @@ class AccountsAndUpdates extends StatelessWidget {
                     );
                   },
                 ),
-                KyberTableItem.button(
-                  title: l10n.text('common.logout'),
-                  text: l10n.text('settings.eaLogout'),
-                  onClick: () async {
-                    await File(
-                      '${Platform.environment['APPDATA']}\\ArmchairDevelopers\\Maxima\\data\\auth.toml',
-                    ).delete();
-                    await launchUrlString(
-                      'https://accounts.ea.com/connect/logout?client_id=EADOTCOM-WEB-SERVER&redirect_uri=https://ea.com',
-                    );
+                if (!direct)
+                  KyberTableItem.button(
+                    title: l10n.text('common.logout'),
+                    text: l10n.text('settings.eaLogout'),
+                    onClick: () async {
+                      await File(
+                        '${Platform.environment['APPDATA']}\\ArmchairDevelopers\\Maxima\\data\\auth.toml',
+                      ).delete();
+                      await launchUrlString(
+                        'https://accounts.ea.com/connect/logout?client_id=EADOTCOM-WEB-SERVER&redirect_uri=https://ea.com',
+                      );
 
-                    final executable = Platform.resolvedExecutable;
-                    final args = <String>['--restart'];
-                    final workingDirectory = Directory.current.path;
+                      final executable = Platform.resolvedExecutable;
+                      final args = <String>['--restart'];
+                      final workingDirectory = Directory.current.path;
 
-                    await Process.start(
-                      executable,
-                      args,
-                      workingDirectory: workingDirectory,
-                    );
-                    exit(0);
-                  },
-                ),
+                      await Process.start(
+                        executable,
+                        args,
+                        workingDirectory: workingDirectory,
+                      );
+                      exit(0);
+                    },
+                  ),
+              ],
+            );
+          },
+        ),
+        if (!direct) ...[
+          SettingsHeader(title: l10n.text('settings.linkedAccounts.header')),
+          BlocBuilder<MaximaCubit, MaximaState>(
+            bloc: context.read<MaximaCubit>(),
+            builder: (context, _) => KyberTable(
+              items: [
+                if (context.read<MaximaCubit>().state.discordData != null)
+                  KyberTableItem.custom(
+                    title: l10n.text('settings.discord'),
+                    onClick: () async {
+                      await sl
+                          .get<KyberGRPCService>()
+                          .authClient
+                          .unlinkDiscordAccount(Empty());
+
+                      context.read<MaximaCubit>().removeDiscordData();
+                    },
+                    builder: (hovered) {
+                      final discord = context
+                          .read<MaximaCubit>()
+                          .state
+                          .discordData!;
+                      return KyberTableButton(
+                        hover: hovered,
+                        onPressed: () async {
+                          await sl
+                              .get<KyberGRPCService>()
+                              .authClient
+                              .unlinkDiscordAccount(Empty());
+
+                          context.read<MaximaCubit>().removeDiscordData();
+                        },
+                        widget: IgnorePointer(
+                          child: Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(20),
+                                child: Image.network(
+                                  getAvatarUrl(
+                                    discord.id,
+                                    hash: discord.avatarHash,
+                                  ),
+                                  height: 24,
+                                  width: 24,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '${discord.globalName}   |   '
+                                "${l10n.text('settings.unlink')}",
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w500,
+                                  fontFamily: FontFamily.battlefrontUI,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  )
+                else
+                  KyberTableItem.button(
+                    title: l10n.text('settings.discord'),
+                    text: l10n.text('common.connect'),
+                    onClick: () async {
+                      final service = sl.get<KyberGRPCService>();
+                      final host = service.httpHostname;
+                      final token = service.token;
+
+                      await launchUrlString(
+                        'https://$host/discord/auth?token=$token',
+                      );
+                      //await sl.get<KyberGRPCService>().linkDiscordAccount();
+                      //context.read<MaximaCubit>().refreshDiscordData();
+                    },
+                  ),
+                if (!context.read<MaximaCubit>().state.isPatron)
+                  KyberTableItem.button(
+                    title: l10n.text('settings.connectPatreon'),
+                    text: l10n.text('common.connect'),
+                    onClick: () async {
+                      await showKyberDialog(
+                        context: context,
+                        builder: (_) => BlocProvider.value(
+                          value: context.read<MaximaCubit>(),
+                          child: const ConnectPatreonDialog(),
+                        ),
+                      );
+                    },
+                  ),
               ],
             ),
           ),
-        ),
-        SettingsHeader(title: l10n.text('settings.linkedAccounts.header')),
-        BlocBuilder<MaximaCubit, MaximaState>(
-          bloc: context.read<MaximaCubit>(),
-          builder: (context, _) => KyberTable(
-            items: [
-              if (context.read<MaximaCubit>().state.discordData != null)
-                KyberTableItem.custom(
-                  title: l10n.text('settings.discord'),
-                  onClick: () async {
-                    await sl
-                        .get<KyberGRPCService>()
-                        .authClient
-                        .unlinkDiscordAccount(Empty());
-
-                    context.read<MaximaCubit>().removeDiscordData();
-                  },
-                  builder: (hovered) {
-                    final discord = context
-                        .read<MaximaCubit>()
-                        .state
-                        .discordData!;
-                    return KyberTableButton(
-                      hover: hovered,
-                      onPressed: () async {
-                        await sl
-                            .get<KyberGRPCService>()
-                            .authClient
-                            .unlinkDiscordAccount(Empty());
-
-                        context.read<MaximaCubit>().removeDiscordData();
-                      },
-                      widget: IgnorePointer(
-                        child: Row(
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(20),
-                              child: Image.network(
-                                getAvatarUrl(
-                                  discord.id,
-                                  hash: discord.avatarHash,
-                                ),
-                                height: 24,
-                                width: 24,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '${discord.globalName}   |   '
-                              "${l10n.text('settings.unlink')}",
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w500,
-                                fontFamily: FontFamily.battlefrontUI,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                )
-              else
-                KyberTableItem.button(
-                  title: l10n.text('settings.discord'),
-                  text: l10n.text('common.connect'),
-                  onClick: () async {
-                    final service = sl.get<KyberGRPCService>();
-                    final host = service.httpHostname;
-                    final token = service.token;
-
-                    await launchUrlString(
-                      'https://$host/discord/auth?token=$token',
-                    );
-                    //await sl.get<KyberGRPCService>().linkDiscordAccount();
-                    //context.read<MaximaCubit>().refreshDiscordData();
-                  },
-                ),
-              if (!context.read<MaximaCubit>().state.isPatron)
-                KyberTableItem.button(
-                  title: l10n.text('settings.connectPatreon'),
-                  text: l10n.text('common.connect'),
-                  onClick: () async {
-                    await showKyberDialog(
-                      context: context,
-                      builder: (_) => BlocProvider.value(
-                        value: context.read<MaximaCubit>(),
-                        child: const ConnectPatreonDialog(),
-                      ),
-                    );
-                  },
-                ),
-            ],
-          ),
-        ),
+        ],
         SettingsHeader(title: l10n.text('settings.updates.header')),
         KyberTable(
           items: [
-            KyberTableItem.switchButton(
-              title: l10n.text('settings.automaticallyUpdate'),
-              value: true,
-            ),
             KyberTableItem.button(
-              title: l10n.text('settings.releaseChannel'),
-              text: l10n.text('common.select'),
-              onClick: () async {
-                await showKyberDialog(
-                  context: context,
-                  builder: (_) => const ReleaseChannelSelectorDialog(),
-                );
-                await Sentry.configureScope((scope) async {
-                  await scope.setTag(
-                    'release-channel',
-                    VersionModule.installer.releaseChannel,
-                  );
-                });
-              },
-            ),
-            KyberTableItem.button(
-              title: l10n.text('settings.forceUpdate'),
-              text: l10n.text('settings.updateNow'),
+              title: 'KyberCN',
+              text: l10n.text('settings.openReleases'),
               onClick: () => showKyberDialog(
                 context: context,
                 builder: (_) => const UpdateDialog(),
@@ -346,28 +334,29 @@ class AccountsAndUpdates extends StatelessWidget {
                 },
                 text: l10n.text('settings.showLicenses'),
               ),
-              KyberTableItem.button(
-                title: l10n.text('common.logout'),
-                text: l10n.text('settings.eaLogout'),
-                onClick: () async {
-                  await File(
-                    '${Platform.environment['APPDATA']}\\ArmchairDevelopers\\Maxima\\data\\auth.toml',
-                  ).delete();
-                  await launchUrlString(
-                    'https://accounts.ea.com/connect/logout?client_id=EADOTCOM-WEB-SERVER&redirect_uri=https://ea.com',
-                  );
-                  final executable = Platform.resolvedExecutable;
-                  final args = <String>['--restart'];
-                  final workingDirectory = Directory.current.path;
+              if (!direct)
+                KyberTableItem.button(
+                  title: l10n.text('common.logout'),
+                  text: l10n.text('settings.eaLogout'),
+                  onClick: () async {
+                    await File(
+                      '${Platform.environment['APPDATA']}\\ArmchairDevelopers\\Maxima\\data\\auth.toml',
+                    ).delete();
+                    await launchUrlString(
+                      'https://accounts.ea.com/connect/logout?client_id=EADOTCOM-WEB-SERVER&redirect_uri=https://ea.com',
+                    );
+                    final executable = Platform.resolvedExecutable;
+                    final args = <String>['--restart'];
+                    final workingDirectory = Directory.current.path;
 
-                  await Process.start(
-                    executable,
-                    args,
-                    workingDirectory: workingDirectory,
-                  );
-                  exit(0);
-                },
-              ),
+                    await Process.start(
+                      executable,
+                      args,
+                      workingDirectory: workingDirectory,
+                    );
+                    exit(0);
+                  },
+                ),
               KyberTableItem.switchButton(
                 title: l10n.text('settings.developerMode'),
                 value: Preferences.general.developerMode,
@@ -387,9 +376,11 @@ class AccountsAndUpdates extends StatelessWidget {
                   },
                 ),
               ],
-              if (context.read<MaximaCubit>().state.entitlements!.contains(
-                UserEntitlement.admin,
-              )) ...[
+              if (!direct &&
+                  (context.read<MaximaCubit>().state.entitlements?.contains(
+                        UserEntitlement.admin,
+                      ) ??
+                      false)) ...[
                 ...[
                   KyberTableItem<String>.selector(
                     title: l10n.text('settings.apiEnvironment'),

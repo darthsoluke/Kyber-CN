@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:io';
 
@@ -40,6 +41,46 @@ import 'package:kyber_launcher/shared/ui/elements/filter_dropdown.dart';
 import 'package:kyber_launcher/shared/ui/layout/bordered_content.dart';
 import 'package:kyber_launcher/shared/ui/ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
+
+final modsPageKey = GlobalKey<State<ModsPage>>();
+
+Future<bool> confirmCollectionExit(BuildContext context) async {
+  final editor = context.read<CollectionEditorCubit>();
+  if (!editor.hasUnsavedChanges()) return true;
+  final result = await showKyberDialog<bool>(
+    context: context,
+    builder: (dialog) {
+      final t = dialog.l10n.text;
+      return KyberContentDialog(
+        constraints: const BoxConstraints(maxWidth: 550, maxHeight: 300),
+        title: Text(t('motion.unsaved')),
+        content: Text(t('motion.unsavedBody')),
+        actions: [
+          KyberButton(
+            text: t('common.cancel'),
+            onPressed: () => Navigator.pop(dialog),
+          ),
+          KyberButton(
+            text: t('motion.discard'),
+            tone: KyberButtonTone.danger,
+            onPressed: () => Navigator.pop(dialog, false),
+          ),
+          KyberButton.highlight(
+            text: t('common.save'),
+            onPressed: () => Navigator.pop(dialog, true),
+          ),
+        ],
+      );
+    },
+  );
+  if (result == null || editor.isClosed) return false;
+  if (result) {
+    await editor.saveCollection();
+  } else {
+    editor.cancelEdit();
+  }
+  return true;
+}
 
 class ModsPage extends StatefulWidget {
   const ModsPage({super.key});
@@ -181,33 +222,44 @@ class _ModsPageState extends State<ModsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          flex: 8,
-          child: BorderedContent(
-            overlappingBorder: _pageIndex == 0,
-            header: _Header(
-              pageIndex: _pageIndex,
-              onPageChanged: _onPageChanged,
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          final editor = context.read<CollectionEditorCubit>();
+          if (editor.state.editing) editor.cancelEdit();
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Row(
+          children: [
+            Expanded(
+              flex: 8,
+              child: BorderedContent(
+                overlappingBorder: _pageIndex == 0,
+                header: _Header(
+                  pageIndex: _pageIndex,
+                  onPageChanged: _onPageChanged,
+                ),
+                content: _MainContent(
+                  pageIndex: _pageIndex,
+                  onModSelected: _onModSelected,
+                  onSelectAll: _handleSelectAll,
+                ),
+              ),
             ),
-            content: _MainContent(
-              pageIndex: _pageIndex,
-              onModSelected: _onModSelected,
-              onSelectAll: _handleSelectAll,
+            const SizedBox(width: 20),
+            Expanded(
+              flex: 3,
+              child: _RightPanel(
+                pageIndex: _pageIndex,
+                categoryIndex: _categoryIndex,
+                onCategorySelected: _onCategorySelected,
+              ),
             ),
-          ),
+          ],
         ),
-        const SizedBox(width: 20),
-        Expanded(
-          flex: 3,
-          child: _RightPanel(
-            pageIndex: _pageIndex,
-            categoryIndex: _categoryIndex,
-            onCategorySelected: _onCategorySelected,
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
@@ -234,7 +286,7 @@ class _MainContent extends StatelessWidget {
       builder: (context, state) {
         final cubit = context.read<ModsListCubit>();
         return AnimatedSwitcher(
-          duration: const Duration(milliseconds: 200),
+          duration: KyberMotion.time(context, KyberMotion.panel),
           switchInCurve: Curves.easeOut,
           child: pageIndex == 0
               ? _ModListView(
@@ -354,7 +406,11 @@ class _RightPanel extends StatelessWidget {
         final modsState = context.watch<ModsListCubit>().state;
 
         if (state.selectedCollection != null) {
-          return const CollectionBox();
+          return KyberEntrance(
+            key: ValueKey(state.selectedCollection!.localId),
+            offset: const Offset(10, 0),
+            child: const CollectionBox(),
+          );
         }
 
         if (modsState.selectedMod != null) {
@@ -365,7 +421,10 @@ class _RightPanel extends StatelessWidget {
           );
         }
 
-        return const _CollectionsPanel();
+        return const KyberEntrance(
+          offset: Offset(10, 0),
+          child: _CollectionsPanel(),
+        );
       },
     );
   }
@@ -610,6 +669,7 @@ class _ModActionButtons extends StatelessWidget {
     if (value == 1 && selectedFrostyMods.isNotEmpty) {
       await _handleDeleteMods(context, cubit, selectedFrostyMods);
     } else if (value == 0) {
+      if (!await confirmCollectionExit(context) || !context.mounted) return;
       _handleCreateCollection(context, cubit, mods, selectedMods);
     }
   }
@@ -633,9 +693,13 @@ class _ModActionButtons extends StatelessWidget {
     ModsListCubit cubit,
     List<FrostyMod> modsToDelete,
   ) async {
+    final editor = context.read<CollectionEditorCubit>();
     final result = await showKyberDialog<bool?>(
       context: navigatorKey.currentContext!,
-      builder: (_) => DeleteModsDialog(mods: modsToDelete),
+      builder: (_) => DeleteModsDialog(
+        mods: modsToDelete,
+        onDeleted: editor.removeDeletedMod,
+      ),
     );
 
     if (result ?? false) {
@@ -663,7 +727,7 @@ class _ModActionButtons extends StatelessWidget {
     context.read<CollectionEditorCubit>().createCollection(
       initialMods: initialMods,
     );
-    selectedMods.clear();
+    cubit.setSelectedMods({});
     cubit.setSelectedMod(null);
   }
 }

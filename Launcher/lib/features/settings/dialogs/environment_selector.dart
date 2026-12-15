@@ -3,13 +3,11 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:grpc/grpc.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
-import 'package:kyber_launcher/core/routing/app_router.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
-import 'package:kyber_launcher/core/services/module_version_service.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/features/kyber/providers/kyber_api_status_cubit.dart';
 import 'package:kyber_launcher/features/maxima/providers/maxima_cubit.dart';
-import 'package:kyber_launcher/features/settings/dialogs/update_dialog.dart';
 import 'package:kyber_launcher/gen/fonts.gen.dart';
 import 'package:kyber_launcher/gen/rust/api/maxima.dart';
 import 'package:kyber_launcher/main.dart';
@@ -128,23 +126,11 @@ class _EnvironmentSelectorState extends State<EnvironmentSelector> {
                 await box.put('${target.key}_release_channel', target.value);
               }
 
-              final updateAvailable = await ModuleVersionService()
-                  .updateAvailable(module: VersionModule.installer);
-              if (!updateAvailable) {
-                NotificationService.warning(
-                  message: 'Please restart the Launcher to apply the changes.',
-                );
-              } else {
-                NotificationService.info(
-                  message:
-                      'Environment changed successfully. Downloading latest version of the Launcher...',
-                );
-                Navigator.of(context).pop();
-                await showKyberDialog(
-                  context: navigatorKey.currentContext!,
-                  builder: (context) => const UpdateDialog(forceInstall: true),
-                );
-              }
+              if (!context.mounted) return;
+              NotificationService.info(
+                message: context.l10n.text('settings.restartAfterChange'),
+              );
+              Navigator.of(context).pop();
             } on GrpcError catch (e) {
               if (e.code == StatusCode.permissionDenied) {
                 NotificationService.error(

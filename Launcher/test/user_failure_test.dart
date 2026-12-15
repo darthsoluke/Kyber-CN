@@ -16,6 +16,7 @@ void main() {
     response: Response<void>(requestOptions: options, statusCode: code),
   );
   final cases = <(FailureArea, Object, String)>[
+    (FailureArea.modSync, 'Mod transfer conflict', 'pack.conflict'),
     (FailureArea.host, 'EA_LICENSE_NETWORK', 'room.eaNetwork'),
     (FailureArea.host, 'EA_LICENSE_HTTP_429', 'room.eaLimit'),
     (FailureArea.host, 'EA_LICENSE_HTTP_502', 'room.eaUnavailable'),

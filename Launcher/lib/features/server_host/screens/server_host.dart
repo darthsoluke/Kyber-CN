@@ -87,7 +87,7 @@ class _ServerHostState extends State<ServerHost> {
     }
 
     if (hasExternalControl) {
-      if (createServer || _currentPage != 0) {
+      if (createServer) {
         setState(() {
           createServer = false;
           _currentPage = 0;
@@ -247,7 +247,8 @@ class _ServerHostState extends State<ServerHost> {
                         ),
                         const SizedBox(width: 15),
                       ],
-                      if (!widget.lanOnly && state.selected) ...[
+                      if (state.selected &&
+                          (!widget.lanOnly || state.localControl)) ...[
                         SizedBox(
                           width: 250,
                           child: KyberTabBar(
@@ -285,15 +286,18 @@ class _ServerHostState extends State<ServerHost> {
                         ),
                         const SizedBox(width: 15),
                       ],
-                      Expanded(
-                        child: KyberInput(
-                          placeholder: l10n.text('host.searchPlaceholder'),
-                          controller: searchController,
-                          onChanged: context
-                              .read<HostSearchCubit>()
-                              .addSearchQuery,
+                      if (state.localControl)
+                        const Spacer()
+                      else
+                        Expanded(
+                          child: KyberInput(
+                            placeholder: l10n.text('host.searchPlaceholder'),
+                            controller: searchController,
+                            onChanged: context
+                                .read<HostSearchCubit>()
+                                .addSearchQuery,
+                          ),
                         ),
-                      ),
                       if (!widget.lanOnly &&
                           (createServer || state.selected)) ...[
                         const SizedBox(width: 15),
@@ -324,14 +328,7 @@ class _ServerHostState extends State<ServerHost> {
               ),
               content: BlocBuilder<ModerationCubit, ModerationServerState>(
                 builder: (context, state) {
-                  if (createServer) {
-                    return [
-                      const MapRotationPage(),
-                      const ModCollectionSelector(),
-                    ][_currentPage];
-                  }
-
-                  if (widget.lanOnly) {
+                  if (createServer || (widget.lanOnly && !state.localControl)) {
                     return [
                       const MapRotationPage(),
                       const ModCollectionSelector(),

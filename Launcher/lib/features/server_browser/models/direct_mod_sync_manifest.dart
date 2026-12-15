@@ -9,7 +9,7 @@ class DirectModSyncManifest {
 
   factory DirectModSyncManifest.fromJson(
     Map<String, dynamic> json, {
-    required Uri manifestUri,
+    required Uri? manifestUri,
   }) {
     if (json['schema'] != 'kyber_mod_sync_v2') {
       throw FormatException(
@@ -187,7 +187,7 @@ class DirectModSyncManifest {
 enum DirectModSyncFileRole { root, dependency }
 
 class DirectModSyncEntry {
-  const DirectModSyncEntry({
+  DirectModSyncEntry({
     required this.id,
     required this.rootName,
     required this.rootVersion,
@@ -202,7 +202,7 @@ class DirectModSyncEntry {
 
   factory DirectModSyncEntry.fromJson(
     Map<String, dynamic> json, {
-    required Uri manifestUri,
+    required Uri? manifestUri,
   }) {
     final id = json['id'];
     final rootName = _requiredString(json, 'rootName');
@@ -233,13 +233,9 @@ class DirectModSyncEntry {
     }
     _validateInstallPath(relativePath, fileName);
 
-    final downloadUri = manifestUri.resolve(hostedPath);
-    final expectedDownloadUri = manifestUri.resolve(
-      '/mods/$id/${Uri.encodeComponent(fileName)}',
-    );
-    if (!_isHttpUri(downloadUri) ||
-        !_sameOrigin(manifestUri, downloadUri) ||
-        downloadUri != expectedDownloadUri) {
+    final path = 'mods/$id/${Uri.encodeComponent(fileName)}';
+    if (hostedPath != '/$path' ||
+        (manifestUri != null && !_isHttpUri(manifestUri))) {
       throw FormatException(
         'Mod sync download must use its canonical manifest endpoint: '
         '$hostedPath.',
@@ -255,7 +251,7 @@ class DirectModSyncEntry {
       relativePath: relativePath,
       fileSize: fileSize,
       sha256: sha256,
-      downloadUrl: downloadUri.toString(),
+      downloadUrl: manifestUri?.resolve(path).toString() ?? '',
       publicLink: (json['publicLink'] as String? ?? '').trim(),
     );
   }
@@ -266,6 +262,26 @@ class DirectModSyncEntry {
   final DirectModSyncFileRole fileRole;
   final String fileName;
   final String relativePath;
+
+  // A verified local file can supply the bytes without altering the wire manifest.
+  String? _localPath;
+  String get loadPath => _localPath ?? relativePath;
+
+  void useLocalFile(String path) {
+    if (p.posix.isAbsolute(path) ||
+        p.windows.isAbsolute(path) ||
+        path
+            .split('/')
+            .any(
+              (s) => s.isEmpty || s == '..' || s == '.' || s.contains(r'\'),
+            ) ||
+        p.posix.extension(path).toLowerCase() !=
+            p.posix.extension(fileName).toLowerCase()) {
+      throw const FormatException('Invalid local Mod path');
+    }
+    _localPath = path;
+  }
+
   final int fileSize;
   final String sha256;
   final String downloadUrl;
@@ -307,6 +323,16 @@ class DirectModSyncEntry {
 
     final segments = p.posix.split(normalized);
     if (segments.length < 3 ||
+        segments.any(
+          (segment) =>
+              segment.contains(RegExp(r'[<>:"|?*\x00-\x1f]')) ||
+              segment.endsWith('.') ||
+              segment.endsWith(' ') ||
+              RegExp(
+                r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)',
+                caseSensitive: false,
+              ).hasMatch(segment),
+        ) ||
         segments.first != '.kyber_server_mods' ||
         !RegExp(r'^mod-[0-9a-f]{32}$').hasMatch(segments[1])) {
       throw FormatException(
@@ -325,11 +351,5 @@ class DirectModSyncEntry {
     return (uri.scheme == 'http' || uri.scheme == 'https') &&
         uri.host.isNotEmpty &&
         uri.userInfo.isEmpty;
-  }
-
-  static bool _sameOrigin(Uri left, Uri right) {
-    return left.scheme.toLowerCase() == right.scheme.toLowerCase() &&
-        left.host.toLowerCase() == right.host.toLowerCase() &&
-        left.port == right.port;
   }
 }

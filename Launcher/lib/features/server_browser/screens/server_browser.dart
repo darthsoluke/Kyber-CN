@@ -1,17 +1,16 @@
-import 'package:kyber_launcher/core/services/user_failure.dart';
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
+import 'package:flutter/services.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/material.dart' as mt;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
-import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/features/kyber/helper/kyber_status_helper.dart';
 import 'package:kyber_launcher/features/kyber/providers/kyber_api_status_cubit.dart';
 import 'package:kyber_launcher/features/lightswitch/models/status.dart';
 import 'package:kyber_launcher/features/server_browser/constants/modes.dart';
 import 'package:kyber_launcher/features/server_browser/dialogs/lan_direct_connect_dialog.dart';
-import 'package:kyber_launcher/features/server_browser/helpers/lan_server_helper.dart';
 import 'package:kyber_launcher/features/server_browser/models/server_filter.dart';
 import 'package:kyber_launcher/features/server_browser/models/server_list_state.dart';
 import 'package:kyber_launcher/features/server_browser/providers/lan_server_list_cubit.dart';
@@ -44,12 +43,12 @@ void syncSelectedServerSnapshot(
     }
 
     if (!identical(selectedServer, server)) {
-      serverBrowser.selectServer(server);
+      serverBrowser.refreshSelection(server);
     }
     return;
   }
 
-  serverBrowser.clearServer();
+  serverBrowser.refreshSelection(null);
 }
 
 String _serverId(Object server) =>
@@ -86,89 +85,117 @@ class _ServerBrowserState extends State<ServerBrowser> {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          flex: 6,
-          child: BorderedContent(
-            overlappingBorder: true,
-            header: MultiBlocListener(
-              listeners: [
-                if (!widget.lanOnly)
-                  BlocListener<ServerListCubit, ServerListState>(
-                    listener: (context, state) {
-                      if (_showLanLobby) {
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f5): () {
+          if (_showLanLobby) {
+            context.read<LanServerListCubit>().loadServers();
+          } else {
+            context.read<ServerListCubit>().loadServers();
+          }
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 6,
+              child: BorderedContent(
+                overlappingBorder: true,
+                header: MultiBlocListener(
+                  listeners: [
+                    if (!widget.lanOnly)
+                      BlocListener<ServerListCubit, ServerListState>(
+                        listener: (context, state) {
+                          if (_showLanLobby) {
+                            return;
+                          }
+
+                          syncSelectedServerSnapshot(
+                            context.read<ServerBrowserCubit>(),
+                            (state as ServerListLoaded).servers,
+                          );
+                        },
+                        listenWhen: (previous, current) =>
+                            current is ServerListLoaded,
+                      ),
+                    BlocListener<LanServerListCubit, ServerListState>(
+                      listener: (context, state) {
+                        if (!_showLanLobby) {
+                          return;
+                        }
+
+                        syncSelectedServerSnapshot(
+                          context.read<ServerBrowserCubit>(),
+                          (state as ServerListLoaded).servers,
+                        );
+                      },
+                      listenWhen: (previous, current) =>
+                          current is ServerListLoaded,
+                    ),
+                  ],
+                  child: _HeaderBar(
+                    lanOnly: widget.lanOnly,
+                    sourceIndex: _sourceIndex,
+                    onSourceChanged: (value) {
+                      if (widget.lanOnly) {
                         return;
                       }
-
-                      syncSelectedServerSnapshot(
-                        context.read<ServerBrowserCubit>(),
-                        (state as ServerListLoaded).servers,
-                      );
+                      setState(() => _sourceIndex = value);
+                      context.read<ServerBrowserCubit>().clearServer();
                     },
-                    listenWhen: (previous, current) =>
-                        current is ServerListLoaded,
                   ),
-                BlocListener<LanServerListCubit, ServerListState>(
-                  listener: (context, state) {
-                    if (!_showLanLobby) {
-                      return;
-                    }
-
-                    syncSelectedServerSnapshot(
-                      context.read<ServerBrowserCubit>(),
-                      (state as ServerListLoaded).servers,
-                    );
-                  },
-                  listenWhen: (previous, current) =>
-                      current is ServerListLoaded,
                 ),
-              ],
-              child: _HeaderBar(
-                lanOnly: widget.lanOnly,
-                sourceIndex: _sourceIndex,
-                onSourceChanged: (value) {
-                  if (widget.lanOnly) {
-                    return;
-                  }
-                  setState(() => _sourceIndex = value);
-                  context.read<ServerBrowserCubit>().clearServer();
-                },
+                content: KyberEntrance(
+                  key: ValueKey(_showLanLobby),
+                  offset: const Offset(0, 7),
+                  child: _showLanLobby
+                      ? const LanServerListWidget(key: Key('lan_server_list'))
+                      : const ServerListWidget(key: Key('server_list')),
+                ),
               ),
             ),
-            content: _showLanLobby
-                ? const LanServerListWidget(key: Key('lan_server_list'))
-                : const ServerListWidget(key: Key('server_list')),
-          ),
-        ),
-        const SizedBox(width: 20),
-        Expanded(
-          flex: 3,
-          child: Column(
-            children: [
-              _StatusWidget(lanOnly: widget.lanOnly),
-              BlocBuilder<ServerBrowserCubit, ServerBrowserState>(
-                builder: (context, state) {
-                  if (state.selectedServer != null) {
-                    return Expanded(
-                      child: ServerInfoBox(
-                        server: state.selectedServer!,
-                      ),
-                    );
-                  }
+            const SizedBox(width: 20),
+            Expanded(
+              flex: 3,
+              child: Column(
+                children: [
+                  _StatusWidget(lanOnly: widget.lanOnly),
+                  BlocBuilder<ServerBrowserCubit, ServerBrowserState>(
+                    buildWhen: (previous, current) => !identical(
+                      previous.selectedServer,
+                      current.selectedServer,
+                    ),
+                    builder: (context, state) {
+                      if (state.selectedServer != null) {
+                        return Expanded(
+                          child: KyberEntrance(
+                            key: ValueKey(
+                              state.selectedServer is Server
+                                  ? (state.selectedServer as Server).id
+                                  : state.selectedServer,
+                            ),
+                            offset: const Offset(12, 0),
+                            child: ServerInfoBox(server: state.selectedServer!),
+                          ),
+                        );
+                      }
 
-                  if (widget.lanOnly) {
-                    return const _LanBrowserHint();
-                  }
+                      if (widget.lanOnly) {
+                        return const _LanBrowserHint();
+                      }
 
-                  return const HomeEventList();
-                },
+                      return const HomeEventList();
+                    },
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }
@@ -289,6 +316,13 @@ class _HeaderBar extends StatelessWidget {
                   child: _FilterDropdown(),
                 ),
                 SizedBox(width: compact ? 10 : 15),
+                _CompactBrowserAction(
+                  label: l10n.text('common.refresh'),
+                  icon: mt.Icons.refresh_rounded,
+                  onPressed: () =>
+                      context.read<ServerListCubit>().loadServers(),
+                ),
+                const SizedBox(width: 10),
                 _OnlinePagination(compact: compact),
               ] else ...[
                 Expanded(
@@ -387,31 +421,35 @@ class _LanControls extends StatelessWidget {
           child: KyberInput(
             placeholder: l10n.text('serverBrowser.searchLanPlaceholder'),
             onChanged: context.read<LanServerListCubit>().setQuery,
+            onFieldSubmitted: (address) {
+              if (address.trim().isNotEmpty)
+                openDirectConnect(context, address: address.trim());
+            },
           ),
         ),
         SizedBox(width: compact ? 8 : 10),
         if (compact)
-          _CompactLanAction(
-            label: l10n.text('serverBrowser.scanAddress'),
+          _CompactBrowserAction(
+            label: l10n.text('common.refresh'),
             icon: mt.Icons.refresh_rounded,
             onPressed: () => context.read<LanServerListCubit>().loadServers(),
           )
         else
           KyberButton(
-            text: l10n.text('serverBrowser.scanAddress'),
+            text: l10n.text('common.refresh'),
             onPressed: () => context.read<LanServerListCubit>().loadServers(),
           ),
         SizedBox(width: compact ? 8 : 10),
         if (compact)
-          _CompactLanAction(
+          _CompactBrowserAction(
             label: l10n.text('serverBrowser.directConnect'),
             icon: mt.Icons.cable_rounded,
-            onPressed: () => _openDirectConnect(context),
+            onPressed: () => openDirectConnect(context),
           )
         else
           KyberButton(
             text: l10n.text('serverBrowser.directConnect'),
-            onPressed: () => _openDirectConnect(context),
+            onPressed: () => openDirectConnect(context),
           ),
         if (!compact) ...[
           const SizedBox(width: 10),
@@ -435,39 +473,10 @@ class _LanControls extends StatelessWidget {
       ],
     );
   }
-
-  Future<void> _openDirectConnect(BuildContext context) async {
-    final l10n = context.l10n;
-    final result = await showKyberDialog<LanDirectConnectResult?>(
-      context: context,
-      builder: (_) => const LanDirectConnectDialog(),
-    );
-    if (!context.mounted || result == null) {
-      return;
-    }
-
-    try {
-      final server = await LanServerHelper.directConnect(
-        address: result.host,
-        port: result.port,
-      );
-      if (!context.mounted) {
-        return;
-      }
-
-      context.read<ServerBrowserCubit>().selectServer(server);
-      context.read<ServerBrowserCubit>().joinServer();
-    } on Object catch (error) {
-      NotificationService.error(
-        title: l10n.text('serverBrowser.directConnectFailed'),
-        message: FailureArea.discovery.describe(error),
-      );
-    }
-  }
 }
 
-class _CompactLanAction extends StatelessWidget {
-  const _CompactLanAction({
+class _CompactBrowserAction extends StatelessWidget {
+  const _CompactBrowserAction({
     required this.label,
     required this.icon,
     required this.onPressed,

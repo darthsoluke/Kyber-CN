@@ -33,6 +33,11 @@ void main() {
       expect(manifest.mods.single.rootName, 'Test Mod');
       expect(manifest.mods.single.fileRole, 'root');
       expect(manifest.mods.single.sha256, hasLength(64));
+      final moved = await DedicatedServerModSyncManifest.build(
+        gameplayMods: [_mod(file.path)],
+        port: 26213,
+      );
+      expect(moved.sha256, manifest.sha256);
       expect(
         manifest.mods.single.relativePath,
         matches(RegExp(r'^\.kyber_server_mods/mod-[0-9a-f]{32}/root\.fbmod$')),
@@ -114,6 +119,32 @@ void main() {
       );
     });
 
+    test('rejects normalized duplicate collection dependencies', () async {
+      final root = File(p.join(tempDir.path, 'pack.fbcollection'))
+        ..writeAsBytesSync([1]);
+      File(p.join(tempDir.path, 'child.fbmod')).writeAsBytesSync([2]);
+
+      await expectLater(
+        DedicatedServerModSyncManifest.build(
+          gameplayMods: [
+            _mod(
+              root.path,
+              isCollection: true,
+              dependencies: ['child.fbmod', r'nested\..\CHILD.fbmod'],
+            ),
+          ],
+          port: 26212,
+        ),
+        throwsA(
+          isA<DedicatedServerModSyncException>().having(
+            (error) => error.message,
+            'message',
+            contains('duplicate dependency'),
+          ),
+        ),
+      );
+    });
+
     test('rejects nested Frosty collection dependencies', () async {
       final root = File(p.join(tempDir.path, 'pack.fbcollection'))
         ..writeAsBytesSync([1]);
@@ -183,11 +214,17 @@ void main() {
       final service = DedicatedServerModSyncService(logger: Logger());
       final client = HttpClient();
       try {
-        final manifest = await service.start(
+        final manifest = await service.prepare(
           gameplayMods: [_mod(file.path)],
           port: port,
         );
         expect(manifest, isNotNull);
+        final temporaryOwner = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          port,
+        );
+        await temporaryOwner.close();
+        await service.listen(manifest!);
 
         final manifestResponse = await (await client.getUrl(
           Uri.parse('http://127.0.0.1:$port/manifest.json'),
@@ -196,7 +233,7 @@ void main() {
         expect(manifestResponse.statusCode, HttpStatus.ok);
         expect(
           sha256.convert(utf8.encode(manifestBody)).toString(),
-          manifest!.sha256,
+          manifest.sha256,
         );
 
         final rangeRequest = await client.getUrl(

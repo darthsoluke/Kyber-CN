@@ -4,6 +4,61 @@ import 'package:test/test.dart';
 
 void main() {
   group('DedicatedServerAuthService', () {
+    test(
+      'interrupted direct login recovers without restarting the server',
+      () async {
+        var calls = 0;
+        final result =
+            await DedicatedServerAuthService(
+              logger: Logger(),
+              playerNameResolver: () async {
+                if (++calls == 1) throw StateError('tls handshake eof');
+                return 'Host';
+              },
+            ).resolve(
+              onlineMode: false,
+              credentials: null,
+              explicitKyberToken: null,
+              credentiallessHost: true,
+            );
+        expect(result.playerName, 'Host');
+        expect(calls, 2);
+      },
+    );
+
+    test(
+      'credential errors stop immediately and remove URL parameters',
+      () async {
+        var calls = 0;
+        final login =
+            DedicatedServerAuthService(
+              logger: Logger(),
+              playerNameResolver: () async {
+                calls++;
+                throw StateError(
+                  'invalid_grant https://example.invalid/?code=fake-value',
+                );
+              },
+            ).resolve(
+              onlineMode: false,
+              credentials: null,
+              explicitKyberToken: null,
+              credentiallessHost: true,
+            );
+        await expectLater(
+          login,
+          throwsA(
+            isA<DedicatedServerAuthException>().having(
+              (e) => e.message,
+              'reason',
+              allOf(contains('invalid_grant'), isNot(contains('fake-value'))),
+            ),
+          ),
+        );
+        expect(calls, 1);
+      },
+    );
+
     test('uses offline sentinel without requiring Kyber login', () async {
       final context =
           await DedicatedServerAuthService(

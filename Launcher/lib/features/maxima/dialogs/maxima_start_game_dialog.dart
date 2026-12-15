@@ -1,3 +1,5 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
+import 'package:kyber_launcher/shared/ui/buttons/button.dart';
 import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'package:kyber/diagnostics.dart';
 import 'dart:async';
@@ -12,11 +14,11 @@ import 'package:kyber_launcher/features/kyber/services/server_join_confirmation_
 import 'package:kyber_launcher/features/maxima/dialogs/maxima_expired_session_dialog.dart';
 import 'package:kyber_launcher/features/maxima/dialogs/maxima_game_locator_dialog.dart';
 import 'package:kyber_launcher/features/maxima/dialogs/maxima_game_not_found_dialog.dart';
+import 'package:kyber_launcher/features/maxima/helper/maxima_files.dart';
 import 'package:kyber_launcher/features/maxima/helper/maxima_helper.dart';
 import 'package:kyber_launcher/features/maxima/models/maxima_game_instance.dart';
 import 'package:kyber_launcher/features/maxima/services/maxima_instance_service.dart';
 import 'package:kyber_launcher/features/mods/helper/preloaded_mods_helper.dart';
-import 'package:kyber_launcher/gen/rust/api/maxima.dart';
 import 'package:kyber_launcher/injection_container.dart';
 import 'package:kyber_launcher/shared/ui/dialog/kyber_dialog.dart';
 import 'package:logging/logging.dart';
@@ -39,7 +41,14 @@ class MaximaStartGameDialog extends StatefulWidget {
 }
 
 class MaximaLaunchResult {
-  const MaximaLaunchResult._({required this.success, this.message});
+  const MaximaLaunchResult._({
+    required this.success,
+    this.message,
+    this.cancelled = false,
+  });
+  const MaximaLaunchResult.cancelled()
+    : this._(success: false, cancelled: true);
+  final bool cancelled;
 
   const MaximaLaunchResult.success() : this._(success: true);
 
@@ -59,6 +68,7 @@ enum _MaximaLaunchMode {
 class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
   final Logger _logger = Logger('maxima_start_game_dialog');
 
+  bool cancelling = false;
   bool updating = false;
   bool preloadingMods = false;
   String? lastEvent;
@@ -116,7 +126,9 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
 
   @override
   void initState() {
-    SchedulerBinding.instance.addPostFrameCallback((_) => _start());
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _start();
+    });
     super.initState();
   }
 
@@ -178,13 +190,20 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
     }
 
     try {
+      if (cancelling || !mounted) throw StateError('Launch cancelled');
       await _prepareMods(req);
+      if (cancelling || !mounted) throw StateError('Launch cancelled');
       _setLastEvent('maxima.progress.checkService');
-      await checkService();
+      final files = MaximaFiles.current();
+      if (files.bundled && !files.available) {
+        throw StateError('MissingMaximaFiles');
+      }
       final launchMode = _launchMode(req);
-      final joinConfirmation = ServerJoinConfirmationService();
+      final joinConfirmation = ServerJoinConfirmationService(
+        cancelled: () => cancelling || !mounted,
+      );
       if (launchMode == _MaximaLaunchMode.joinServer) {
-        joinConfirmation.resetJoinSignal();
+        joinConfirmation.resetJoinSignal(freshLaunch: true);
       }
 
       _setLastEvent('maxima.progress.launchBfii');
@@ -223,6 +242,7 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
           expectedPort: req.startServer.port,
           onProgress: _setLastEvent,
         );
+        if (cancelling) throw StateError("Launch cancelled");
         _finishSuccess();
         return;
       }
@@ -235,11 +255,17 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
         );
       }
 
+      if (cancelling) throw StateError('Launch cancelled');
       _finishSuccess();
     } on Object catch (error, stackTrace) {
       final instance = launchedInstance;
       if (instance != null) {
-        await _stopFailedLaunch(instance, reason: '$error');
+        await _stopFailedLaunch(instance, reason: safeDiagnostic(error));
+      }
+      if (cancelling) {
+        if (mounted)
+          Navigator.of(context).pop(const MaximaLaunchResult.cancelled());
+        return;
       }
       _handleLaunchError(error, stackTrace);
     }
@@ -300,6 +326,8 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
       stackTrace,
     );
 
+    if (!mounted) return;
+    _finishFailure(message);
     if (error is AnyhowException) {
       if (error.message.contains('Game not found')) {
         unawaited(
@@ -315,7 +343,8 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
             builder: (_) => const MaximaGameLocatorDialog(),
           ),
         );
-      } else if (error.message.contains('invalid redirect')) {
+      } else if (error.message.contains('invalid redirect') ||
+          error.message.contains('invalid_grant')) {
         unawaited(
           showKyberDialog(
             context: navigatorKey.currentContext!,
@@ -331,7 +360,6 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
     unawaited(
       Sentry.captureException(Exception(message), stackTrace: stackTrace),
     );
-    _finishFailure(message);
   }
 
   String _launchErrorMessage(Object error) {
@@ -370,9 +398,6 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
     setState(() => lastEvent = Localization.current.text(messageKey));
   }
 
-  @override
-  void dispose() => super.dispose();
-
   String _titleKey(_MaximaLaunchMode launchMode) {
     return switch (launchMode) {
       _MaximaLaunchMode.dedicatedServer => 'maxima.dedicatedLaunching',
@@ -406,7 +431,17 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
     );
     return KyberContentDialog(
       title: Text(l10n.text(_titleKey(launchMode))),
-      constraints: const BoxConstraints(maxWidth: 500, maxHeight: 300),
+      constraints: const BoxConstraints(maxWidth: 540, maxHeight: 358),
+      actions: [
+        KyberButton(
+          text: l10n.text(
+            cancelling ? 'host.progress.cancelling' : 'common.cancel',
+          ),
+          onPressed: cancelling
+              ? null
+              : () => setState(() => cancelling = true),
+        ),
+      ],
       content: Column(
         children: [
           Row(
@@ -444,9 +479,15 @@ class _MaximaStartGameDialogState extends State<MaximaStartGameDialog> {
           const SizedBox(
             height: 10,
           ),
-          Text(
-            lastEvent ?? '',
-            style: FluentTheme.of(context).typography.body,
+          const KyberProgressTrack(),
+          const SizedBox(height: 12),
+          Flexible(
+            child: KyberStatusText(
+              cancelling
+                  ? l10n.text('host.progress.cancelling')
+                  : lastEvent ?? '',
+              style: FluentTheme.of(context).typography.body,
+            ),
           ),
         ],
       ),

@@ -1,6 +1,7 @@
 // Copyright Armchair Developers / Sean Kahler. Licensed under GPLv3.
 
 #include <Core/Server.h>
+#include <Core/LocalModeration.h>
 
 #include <Core/Program.h>
 #include <Hook/HookManager.h>
@@ -434,6 +435,43 @@ bool ServerSendChatMessageHk(ChatChannel channel, const char* message, const Ser
         return false;
     }
 
+    auto* server = g_program->m_server;
+    if (g_program->m_isDedicatedServer && !server->m_onlineMode && server->m_playerManager != nullptr &&
+        channel != ChatChannel_Admin && message[0] == '!' && localModeration.IsModerator(player))
+    {
+        // Never forward player chat to the console. Only support these two operations.
+        std::string command(message);
+        const bool kick = command.rfind("!kick ", 0) == 0;
+        if (kick || command.rfind("!swap ", 0) == 0)
+        {
+            const auto name = command.substr(6);
+            ServerPlayer* target = nullptr;
+            for (auto* candidate : server->m_playerManager->m_players)
+            {
+                if (candidate && !candidate->IsAIPlayer() && candidate->m_name && name == candidate->m_name)
+                {
+                    if (target != nullptr)
+                    {
+                        return false;
+                    }
+                    target = candidate;
+                }
+            }
+            if (target && !localModeration.IsModerator(target))
+            {
+                if (kick)
+                {
+                    server->KickPlayer(target, "Kicked by room moderator");
+                }
+                else
+                {
+                    target->SetTeam(target->m_teamId == 1 ? 2 : 1);
+                }
+            }
+            return false;
+        }
+    }
+
     if (g_program->m_scriptManager != nullptr && channel != ChatChannel_Admin)
     {
         g_program->m_scriptManager->GetEventManager().Fire("ServerPlayer:SendMessage", const_cast<ServerPlayer*>(player), message);
@@ -495,6 +533,7 @@ __int64 ServerCtorHk(void* inst, ServerSpawnInfo& info, SocketManager* socketMan
         //  g_program->InitializeConsole();
     }
 
+    localModeration.Clear();
     g_program->m_server->m_playerManager = info.playerManager;
     g_program->m_server->m_serverInstance = inst;
     KYBER_LOG(Info, "[Server] Constructing a " << info.tickFrequency << "hz server " << info.levelSetup.Name);
@@ -1040,6 +1079,7 @@ void Server::Stop()
 
     m_runningHosted = false;
     m_heartbeatTimer = 0.f;
+    localModeration.Clear();
     m_playerManager = nullptr;
     m_serverInstance = nullptr;
     CommonInterfaceService::ClearDedicatedState();

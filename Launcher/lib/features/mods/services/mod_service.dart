@@ -141,25 +141,16 @@ class ModService with ChangeNotifier {
       }
 
       _logger.info('Watching directory for changes');
-      _modFileSubscription =
-          StreamTransformer.fromBind(
-            (s) => s.debounce(const Duration(seconds: 2)),
-          ).bind(dir.watch(recursive: true)).listen((event) {
-            if (event is! FileSystemEvent) {
-              return;
-            }
-            if (_isServerHostedCachePath(event.path, dir.path)) {
-              return;
-            }
-            if (event is FileSystemCreateEvent &&
-                    event.path.contains('com.bbflight.background_downloader') ||
-                event is FileSystemModifyEvent &&
-                    event.path.contains('com.bbflight.background_downloader') ||
-                event is FileSystemDeleteEvent &&
-                    event.path.contains('com.bbflight.background_downloader')) {
-              return;
-            }
-
+      // Ignore cache writes before debouncing so they cannot hide a real library edit.
+      _modFileSubscription = dir
+          .watch(recursive: true)
+          .where(
+            (event) =>
+                !_isServerHostedCachePath(event.path, dir.path) &&
+                !event.path.contains('com.bbflight.background_downloader'),
+          )
+          .debounce(const Duration(seconds: 2))
+          .listen((event) {
             if (_paused) {
               return;
             }

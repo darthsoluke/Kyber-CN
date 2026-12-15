@@ -12,9 +12,10 @@ import 'package:slugify/slugify.dart';
 typedef ProgressCallback = void Function(int current, int total);
 
 class ArchiveExtractor {
-  const ArchiveExtractor({required this.basePath});
+  const ArchiveExtractor({required this.basePath, this.pluginsPath});
 
   final String basePath;
+  final String? pluginsPath;
   static final Logger _logger = Logger.detached('archive_extractor');
 
   bool isArchive(String filename) {
@@ -62,7 +63,7 @@ class ArchiveExtractor {
 
       final result = isFrostyCollection
           ? await _handleFrostyCollection(tmpDir, files)
-          : await _handleRegularMods(files);
+          : await _install(files);
       if (result.success && deleteSource) {
         try {
           await File(source).delete();
@@ -80,8 +81,12 @@ class ArchiveExtractor {
         error: errorMessage,
       );
     } finally {
-      if (staging != null && await staging.exists()) {
-        await staging.delete(recursive: true);
+      try {
+        if (staging != null && await staging.exists()) {
+          await staging.delete(recursive: true);
+        }
+      } on FileSystemException catch (error) {
+        _logger.warning('Could not remove import staging directory', error);
       }
     }
   }
@@ -152,17 +157,7 @@ class ArchiveExtractor {
         ),
       );
 
-      _logger.info('Extracting Frosty Collection to $newDir');
-      Directory(tmpDir).renameSync(newDir);
-
-      final pluginsInstalled = await _extractPlugins(newDir);
-
-      return ExtractionResult(
-        success: true,
-        extractedFiles: [newDir],
-        isFrostyCollection: true,
-        pluginsInstalled: pluginsInstalled,
-      );
+      return await _install(files, staging: tmpDir, collectionPath: newDir);
     } catch (e, s) {
       _logger.severe('Failed to handle Frosty Collection', e, s);
       return ExtractionResult(
@@ -174,96 +169,82 @@ class ArchiveExtractor {
     }
   }
 
-  Future<ExtractionResult> _handleRegularMods(
-    Iterable<File> files,
-  ) async {
-    try {
-      final extractedFiles = <String>[];
-      final relevantFiles = files.where((file) {
-        final lower = file.path.toLowerCase();
-        return lower.endsWith('.fbmod') || lower.endsWith('.dll');
-      });
+  Future<ExtractionResult> _install(
+    Iterable<File> files, {
+    String? staging,
+    String? collectionPath,
+  }) async {
+    final pending = <({File source, File target, bool plugin})>[];
+    final destinations = <String>{};
+    var plugins = 0;
 
-      if (relevantFiles.isEmpty) {
-        return const ExtractionResult(
-          success: false,
-          extractedFiles: [],
-          error: 'Archive does not contain installable mods',
-        );
+    Future<void> checkTarget(String path) async {
+      if (!destinations.add(normalize(path).toLowerCase()) ||
+          await FileSystemEntity.type(path, followLinks: false) !=
+              FileSystemEntityType.notFound) {
+        throw FileSystemException('Already installed', basename(path));
       }
-
-      final pending = <String, File>{};
-      for (final file in relevantFiles) {
-        final name = basename(file.path);
-        final dest = join(basePath, name);
-        if (await File(dest).exists() ||
-            pending.containsKey(dest.toLowerCase())) {
-          throw FileSystemException('Already installed', name);
-        }
-        if (extension(name).toLowerCase() == '.fbmod' &&
-            ModReader(file.openSync(), name).readMod() == null) {
-          throw const FormatException('Invalid Frosty Mod file');
-        }
-        pending[dest.toLowerCase()] = file;
-      }
-      for (final file in pending.values) {
-        final dest = join(basePath, basename(file.path));
-        await file.rename(dest);
-        extractedFiles.add(dest);
-      }
-      final pluginsInstalled = await _extractPlugins(
-        basePath,
-        files: extractedFiles,
-      );
-
-      return ExtractionResult(
-        success: true,
-        extractedFiles: extractedFiles,
-        pluginsInstalled: pluginsInstalled,
-      );
-    } catch (e, s) {
-      _logger.severe('Failed to handle regular mod extraction', e, s);
-      return ExtractionResult(
-        success: false,
-        extractedFiles: [],
-        error: 'Failed to extract mods: $e',
-      );
     }
-  }
 
-  Future<int> _extractPlugins(String searchPath, {List<String>? files}) async {
+    if (collectionPath != null) await checkTarget(collectionPath);
+    for (final file in files) {
+      final name = basename(file.path);
+      final ext = extension(name).toLowerCase();
+      final plugin = ext == '.dll';
+      if (!plugin && (collectionPath != null || ext != '.fbmod')) continue;
+
+      final directory = plugin
+          ? pluginsPath ??
+                join(FileHelper.getLauncherDirectory().path, 'Plugins')
+          : basePath;
+      final target = File(join(directory, name));
+      await checkTarget(target.path);
+      if (plugin) {
+        plugins++;
+      } else if (ModReader(file.openSync(), name).readMod() == null) {
+        throw const FormatException('Invalid Frosty Mod file');
+      }
+      pending.add((source: file, target: target, plugin: plugin));
+    }
+    if (pending.isEmpty && collectionPath == null) {
+      throw const FormatException('Archive does not contain installable mods');
+    }
+
+    final created = <File>[];
     try {
-      final launcherDir = FileHelper.getLauncherDirectory().path;
-      final candidates = files == null
-          ? Directory(
-              searchPath,
-            ).listSync(recursive: true, followLinks: false).whereType<File>()
-          : files.map(File.new);
-      final pluginFiles = candidates
-          .where((file) => extension(file.path).toLowerCase() == '.dll')
-          .toList();
-
-      if (pluginFiles.isEmpty) {
-        return 0;
-      }
-
-      await Directory(join(launcherDir, 'Plugins')).create(recursive: true);
-      var installed = 0;
-      for (final file in pluginFiles) {
-        final dest = join(launcherDir, 'Plugins', basename(file.path));
-        if (await File(dest).exists()) {
-          throw FileSystemException('Already installed', basename(dest));
+      for (final item in pending) {
+        if (item.plugin) await item.target.parent.create(recursive: true);
+        // Reserve each destination before copy/rename can overwrite it.
+        await item.target.create(exclusive: true);
+        created.add(item.target);
+        if (item.plugin) {
+          await item.source.copy(item.target.path);
+          await item.source.delete();
+        } else {
+          await item.source.rename(item.target.path);
         }
-        await file.copy(dest);
-        await file.delete();
-        installed++;
-        _logger.info('Installed plugin: ${basename(file.path)}');
       }
-
-      return installed;
-    } catch (e, s) {
-      _logger.warning('Failed to extract plugins', e, s);
+      if (collectionPath != null) {
+        await Directory(staging!).rename(collectionPath);
+      }
+    } catch (_) {
+      for (final file in created.reversed) {
+        try {
+          await file.delete();
+        } on FileSystemException catch (error) {
+          _logger.warning('Failed to roll back ${file.path}', error);
+        }
+      }
       rethrow;
     }
+
+    return ExtractionResult(
+      success: true,
+      extractedFiles: collectionPath == null
+          ? [for (final file in created) file.path]
+          : [collectionPath],
+      isFrostyCollection: collectionPath != null,
+      pluginsInstalled: plugins,
+    );
   }
 }

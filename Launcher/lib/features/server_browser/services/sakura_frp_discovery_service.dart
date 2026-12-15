@@ -11,12 +11,20 @@ class SakuraFrpDiscoveryService {
   final Logger _logger = Logger('sakura_frp_discovery');
 
   static SakuraFrpEndpoint? parseInvite(String value) {
-    final text = value.trim();
+    final fields = value.trim().split('#mods=');
+    if (fields.length > 2) return null;
+    final text = fields.first;
+    final mirror = fields.length == 2 ? parseModMirror(fields.last) : null;
+    if (fields.length == 2 && mirror == null) return null;
     final http = text.startsWith('kyber://');
     final parts = _parseManualEndpointParts(http ? text.substring(8) : text);
     if (http && parts?.$4 != null) return null;
     if (parts == null) return null;
+    if (mirror != null &&
+        (http || parts.$4 != null || mirror.host == parts.$1.toLowerCase()))
+      return null;
     return SakuraFrpEndpoint(
+      modMirror: mirror,
       host: parts.$1,
       metadataPort: parts.$2,
       gamePort: parts.$3,
@@ -24,6 +32,37 @@ class SakuraFrpDiscoveryService {
       httpMetadata: http,
       label: parts.$1,
       source: http ? 'invite_http' : 'invite',
+    );
+  }
+
+  static Uri? parseModMirror(String value) {
+    final uri = Uri.tryParse(value.trim());
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        !uri.hasAuthority ||
+        !_isValidHost(uri.host) ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !uri.host.contains('.') ||
+        uri.host.endsWith('.localhost') ||
+        uri.host.startsWith('127.') ||
+        uri.host.startsWith('10.') ||
+        uri.host.startsWith('192.168.') ||
+        uri.host.startsWith('169.254.') ||
+        RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(uri.host) ||
+        uri.host.endsWith('.local') ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        value.contains(r'\') ||
+        uri.pathSegments.any((s) => s.contains('/') || s.contains(r'\')))
+      return null;
+    if (uri.path.endsWith('/manifest.json')) return uri;
+    return uri.replace(
+      pathSegments: [
+        ...uri.pathSegments.where((s) => s.isNotEmpty),
+        'manifest.json',
+      ],
     );
   }
 
@@ -282,18 +321,18 @@ class SakuraFrpDiscoveryService {
         continue;
       }
 
+      bool isDiscovery(SakuraFrpTunnel tunnel) =>
+          tunnel.localPort == LanServerProtocol.discoveryPort ||
+          (LanServerProtocol.discoveryPorts.contains(tunnel.localPort) &&
+              tunnel.name == 'Kyber_discovery_${tunnel.localPort}');
       final metadataTunnels = entry.value
           .where(
-            (tunnel) =>
-                tunnel.isUsableUdp &&
-                tunnel.localPort == LanServerProtocol.discoveryPort,
+            (tunnel) => tunnel.isUsableUdp && isDiscovery(tunnel),
           )
           .toList();
       final gameTunnels = entry.value
           .where(
-            (tunnel) =>
-                tunnel.isUsableUdp &&
-                tunnel.localPort != LanServerProtocol.discoveryPort,
+            (tunnel) => tunnel.isUsableUdp && !isDiscovery(tunnel),
           )
           .toList();
       if (gameTunnels.isEmpty) {
@@ -308,7 +347,8 @@ class SakuraFrpDiscoveryService {
           .where(
             (tunnel) =>
                 tunnel.isUsableTcp &&
-                tunnel.localPort == LanServerProtocol.defaultModSyncPort,
+                (tunnel.localPort == LanServerProtocol.defaultModSyncPort ||
+                    tunnel.name == 'Kyber_tcp_${tunnel.localPort}'),
           )
           .toList();
 
@@ -471,7 +511,8 @@ class SakuraFrpDiscoveryService {
     required String source,
     required String label,
   }) {
-    if (line.startsWith('kyber://')) return parseInvite(line);
+    if (line.startsWith('kyber://') || line.contains('#mods='))
+      return parseInvite(line);
     final parsed = _parseManualEndpointParts(line);
     if (parsed == null) {
       return null;
@@ -488,10 +529,7 @@ class SakuraFrpDiscoveryService {
   }
 
   static (String, int, int, int?)? _parseManualEndpointParts(String line) {
-    final parts = line
-        .split(RegExp(r'\s*(?:->|=)\s*'))
-        .where((part) => part.isNotEmpty)
-        .toList();
+    final parts = line.split(RegExp(r'\s*(?:->|=)\s*'));
     if (parts.length != 2 && parts.length != 3) {
       return null;
     }
@@ -570,6 +608,8 @@ class SakuraFrpDiscoveryService {
     SakuraFrpEndpoint candidate,
     SakuraFrpEndpoint current,
   ) {
+    if (candidate.modMirror != null && current.modMirror == null) return true;
+    if (candidate.modMirror == null && current.modMirror != null) return false;
     if (candidate.modSyncPort != null && current.modSyncPort == null) {
       return true;
     }
@@ -608,6 +648,7 @@ class SakuraFrpEndpoint {
     this.localGamePort,
     this.modSyncPort,
     this.httpMetadata = false,
+    this.modMirror,
   });
 
   final String host;
@@ -618,6 +659,7 @@ class SakuraFrpEndpoint {
   final int? localGamePort;
   final int? modSyncPort;
   final bool httpMetadata;
+  final Uri? modMirror;
 
   String? get modSyncBaseUrl =>
       modSyncPort == null ? null : 'http://$host:$modSyncPort';
@@ -625,6 +667,7 @@ class SakuraFrpEndpoint {
   String toEndpointLine() {
     if (httpMetadata) return 'kyber://$host:$metadataPort->$gamePort';
     final modSyncSuffix = modSyncPort == null ? '' : '->$modSyncPort';
-    return '$host:$metadataPort->$gamePort$modSyncSuffix';
+    final mirror = modMirror == null ? '' : '#mods=$modMirror';
+    return '$host:$metadataPort->$gamePort$modSyncSuffix$mirror';
   }
 }

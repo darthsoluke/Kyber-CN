@@ -16,15 +16,16 @@ class _MaximaExpiredSessionDialogState
     extends State<MaximaExpiredSessionDialog> {
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     return KyberContentDialog(
-      title: const Text('Game not owned'),
+      title: Text(l10n.text('maxima.sessionExpired')),
       constraints: const BoxConstraints(maxWidth: 650, maxHeight: 400),
-      content: const Column(
+      content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Your EA session has expired, to continue, please log in again after exiting the launcher.',
-            style: TextStyle(
+            l10n.text('maxima.sessionExpiredHint'),
+            style: const TextStyle(
               color: kWhiteColor,
               fontSize: 15,
             ),
@@ -33,11 +34,12 @@ class _MaximaExpiredSessionDialogState
       ),
       actions: [
         KyberButton(
-          text: 'Exit Launcher',
+          text: l10n.text('maxima.restartLauncher'),
           onPressed: () async {
-            await File(
+            final auth = File(
               '${Platform.environment['APPDATA']}\\ArmchairDevelopers\\Maxima\\data\\auth.toml',
-            ).delete();
+            );
+            if (await auth.exists()) await auth.delete();
 
             final executable = Platform.resolvedExecutable;
             final args = <String>['--restart'];

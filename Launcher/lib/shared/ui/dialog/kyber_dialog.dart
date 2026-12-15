@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -99,37 +100,16 @@ class KyberContentDialog extends StatefulWidget {
   State<KyberContentDialog> createState() => _KyberContentDialogState();
 }
 
-class _KyberContentDialogState extends State<KyberContentDialog>
-    with TickerProviderStateMixin {
-  late AnimationController _animationController;
-  late Animation<double> _animation;
-
-  @override
-  void initState() {
-    _animationController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 175),
-    );
-    _animation = Tween(begin: 0.toDouble(), end: 1.toDouble()).animate(
-      CurvedAnimation(parent: _animationController, curve: Curves.easeOut),
-    );
-    Future.delayed(
-      const Duration(milliseconds: 50),
-      () {
-        if (mounted) _animationController.forward();
-      },
-    );
-    super.initState();
-  }
-
-  @override
-  void dispose() {
-    _animationController.dispose();
-    super.dispose();
-  }
-
+class _KyberContentDialogState extends State<KyberContentDialog> {
   @override
   Widget build(BuildContext context) {
+    final motion = ModalRoute.of(context)?.animation;
+    final _animation = motion == null || KyberMotion.reduced(context)
+        ? const AlwaysStoppedAnimation<double>(1)
+        : motion.drive(CurveTween(curve: KyberMotion.settle));
+    final decorative =
+        widget.decorativeTitle &&
+        Localizations.localeOf(context).languageCode != 'zh';
     assert(debugCheckHasFluentTheme(context));
     var style = ContentDialogThemeData.standard(
       FluentTheme.of(
@@ -173,7 +153,7 @@ class _KyberContentDialogState extends State<KyberContentDialog>
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (widget.decorativeTitle && widget.title != null)
+                                if (decorative && widget.title != null)
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 5),
                                     child: DefaultTextStyle.merge(
@@ -227,31 +207,13 @@ class _KyberContentDialogState extends State<KyberContentDialog>
                               data:
                                   style.actionThemeData ??
                                   const ButtonThemeData(),
-                              child: () {
-                                if (widget.actions!.length == 1) {
-                                  return Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Align(
-                                        alignment:
-                                            AlignmentDirectional.centerEnd,
-                                        child: widget.actions!.first,
-                                      ),
-                                    ],
-                                  );
-                                }
-                                return Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: widget.actions!.map((e) {
-                                    return Padding(
-                                      padding: const EdgeInsetsDirectional.only(
-                                        end: 20,
-                                      ),
-                                      child: e,
-                                    );
-                                  }).toList(),
-                                );
-                              }(),
+                              child: Wrap(
+                                alignment: WrapAlignment.center,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 12,
+                                runSpacing: 8,
+                                children: widget.actions!,
+                              ),
                             ),
                           ),
                       ],
@@ -312,10 +274,10 @@ Future<T?> showKyberDialog<T extends Object?>({
       dismissWithEsc: dismissWithEsc,
       settings: routeSettings,
       transitionBuilder: transitionBuilder,
-      transitionDuration:
-          transitionDuration ??
-          FluentTheme.maybeOf(context)?.fastAnimationDuration ??
-          const Duration(milliseconds: 300),
+      transitionDuration: KyberMotion.time(
+        context,
+        transitionDuration ?? KyberMotion.panel,
+      ),
       themes: themes,
     ),
   );
@@ -350,7 +312,13 @@ class FluentDialogRoute<T> extends RawDialogRoute<T> {
                    autofocus: true,
                    child: Stack(
                      children: [
-                       dialog,
+                       KyberMotion.reveal(
+                         context,
+                         animation,
+                         dialog,
+                         offset: const Offset(0, 12),
+                         scale: .985,
+                       ),
                        const SizedBox(
                          height: 35,
                          child: Row(
@@ -386,16 +354,11 @@ class FluentDialogRoute<T> extends RawDialogRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (KyberMotion.reduced(context)) return child;
     return BackdropFilter(
-      filter: ImageFilter.blur(
-        sigmaX: 6 * animation.value,
-        sigmaY: 6 * animation.value,
-      ),
+      filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
       child: FadeTransition(
-        opacity: CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOut,
-        ),
+        opacity: animation.drive(CurveTween(curve: KyberMotion.settle)),
         child: child,
       ),
     );

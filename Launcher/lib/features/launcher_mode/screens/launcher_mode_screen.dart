@@ -1,3 +1,7 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
+import 'package:window_manager/window_manager.dart';
+import 'package:kyber_launcher/features/navigation_bar/widgets/window_buttons.dart';
+import 'package:kyber_launcher/shared/ui/buttons/button.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -36,77 +40,111 @@ class LauncherModeScreen extends StatelessWidget {
       ),
     ];
     return SafeArea(
-      child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1040),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+      child: Column(
+        children: [
+          const SizedBox(
+            height: 34,
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    Text.rich(
-                      TextSpan(
-                        text: 'KYBER',
-                        children: [
-                          TextSpan(
-                            text: 'CN',
-                            style: TextStyle(color: kActiveColor),
-                          ),
-                        ],
-                      ),
-                      style: const TextStyle(
-                        fontSize: 42,
-                        fontFamily: FontFamily.battlefrontUI,
-                        letterSpacing: 2,
-                      ),
-                    ),
-                    const Spacer(),
-                    HyperlinkButton(
-                      onPressed: () {
-                        context.read<LauncherModeCubit>().selectOnline();
-                        context.go('/home');
-                      },
-                      child: Text(l10n.text('start.online')),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final compact = constraints.maxWidth < 680;
-                    final width = compact
-                        ? constraints.maxWidth
-                        : (constraints.maxWidth - 32) / 3;
-                    return Wrap(
-                      spacing: 16,
-                      runSpacing: 12,
-                      children: [
-                        for (final action in actions)
-                          SizedBox(
-                            width: width,
-                            height: compact ? 124 : 296,
-                            child: _Destination(
-                              title: l10n.text(action.title),
-                              icon: action.icon,
-                              image: action.image.path,
-                              onPressed: () {
-                                context
-                                    .read<LauncherModeCubit>()
-                                    .selectDedicated();
-                                context.go(action.route);
-                              },
-                            ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
+                Expanded(child: DragToMoveArea(child: SizedBox.expand())),
+                WindowButtons(),
               ],
             ),
           ),
-        ),
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(32),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1040),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      KyberEntrance(
+                        offset: const Offset(-14, 0),
+                        child: Row(
+                          children: [
+                            Text.rich(
+                              TextSpan(
+                                text: 'KYBER',
+                                children: [
+                                  TextSpan(
+                                    text: 'CN',
+                                    style: TextStyle(color: kActiveColor),
+                                  ),
+                                ],
+                              ),
+                              style: const TextStyle(
+                                fontSize: 42,
+                                fontFamily: FontFamily.battlefrontUI,
+                                letterSpacing: 2,
+                              ),
+                            ),
+                            const Spacer(),
+                            HyperlinkButton(
+                              onPressed: () {
+                                context
+                                    .read<LauncherModeCubit>()
+                                    .selectOnline();
+                                context.go('/home');
+                              },
+                              child: Text(
+                                l10n.text('start.online'),
+                                style: const TextStyle(
+                                  fontFamily: FontFamily.battlefrontUI,
+                                  fontFamilyFallback: [
+                                    'Microsoft YaHei UI',
+                                    'Microsoft YaHei',
+                                  ],
+                                  color: kWhiteColor,
+                                  fontSize: 16,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final compact = constraints.maxWidth < 680;
+                          final width = compact
+                              ? constraints.maxWidth
+                              : (constraints.maxWidth - 32) / 3;
+                          return Wrap(
+                            spacing: 16,
+                            runSpacing: 12,
+                            children: [
+                              for (final (index, action) in actions.indexed)
+                                SizedBox(
+                                  width: width,
+                                  height: compact ? 124 : 296,
+                                  child: KyberEntrance(
+                                    index: index + 1,
+                                    child: _Destination(
+                                      title: l10n.text(action.title),
+                                      icon: action.icon,
+                                      image: action.image.path,
+                                      onPressed: () {
+                                        context
+                                            .read<LauncherModeCubit>()
+                                            .selectDedicated();
+                                        context.go(action.route);
+                                      },
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -128,68 +166,111 @@ class _Destination extends StatelessWidget {
   Widget build(BuildContext context) => HoverButton(
     onPressed: onPressed,
     builder: (context, states) {
-      final active = states.isHovered || states.isFocused;
-      return AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: active ? kActiveColor : const Color(0xff597078),
-            width: 2,
-          ),
-        ),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            AnimatedScale(
-              scale: active ? 1.055 : 1,
-              duration: const Duration(milliseconds: 260),
-              child: Image.asset(image, fit: BoxFit.cover),
-            ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Color(0x11030810),
-                    Color(0x55030810),
-                    Color(0xfc05090e),
-                  ],
-                ),
-              ),
-            ),
-            Align(
-              alignment: Alignment.bottomLeft,
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Row(
+      final active = states.isHovered || states.isFocused || states.isPressed;
+      final duration = KyberMotion.time(context, KyberMotion.panel);
+      return AnimatedScale(
+        scale: states.isPressed ? 0.982 : 1,
+        duration: KyberMotion.time(context, KyberMotion.response),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(end: active ? 1.0 : 0.0),
+          duration: duration,
+          curve: KyberMotion.settle,
+          child: RepaintBoundary(child: Image.asset(image, fit: BoxFit.cover)),
+          builder: (_, t, photo) {
+            final tint = Color.lerp(kWhiteColor, kActiveColor, t)!;
+            return Transform.translate(
+              offset: Offset(0, -4 * t),
+              child: ClipPath(
+                clipper: CurveClipper(),
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    Icon(
-                      icon,
-                      size: 25,
-                      color: active ? kActiveColor : Colors.white,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: TextStyle(
-                          fontFamily: FontFamily.battlefrontUI,
-                          fontSize: 24,
-                          color: active ? kActiveColor : Colors.white,
+                    Transform.scale(scale: 1.20 + .055 * t, child: photo),
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Color(0x11030810),
+                            Color(0x44030810),
+                            Color(0xfc05090e),
+                          ],
+                          stops: [0, .4, 1],
                         ),
                       ),
                     ),
-                    const Icon(Icons.arrow_forward, size: 18),
+                    Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + 6 * t),
+                        child: Row(
+                          children: [
+                            Icon(icon, size: 23, color: tint),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: FontFamily.battlefrontUI,
+                                  fontFamilyFallback: const [
+                                    'Microsoft YaHei UI',
+                                    'Microsoft YaHei',
+                                  ],
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 23,
+                                  color: tint,
+                                ),
+                              ),
+                            ),
+                            Transform.translate(
+                              offset: Offset(5 * t, 0),
+                              child: Icon(
+                                Icons.arrow_forward,
+                                size: 20,
+                                color: tint,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 3,
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: .15 + .85 * t,
+                        child: ColoredBox(color: kActiveColor),
+                      ),
+                    ),
+                    CustomPaint(painter: _Frame(t)),
                   ],
                 ),
               ),
-            ),
-          ],
+            );
+          },
         ),
       );
     },
   );
+}
+
+class _Frame extends CustomPainter {
+  const _Frame(this.t);
+  final double t;
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawPath(
+    CurveClipper().getClip(size),
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..color = Color.lerp(const Color(0xff53626c), kActiveColor, t)!,
+  );
+  @override
+  bool shouldRepaint(_Frame old) => old.t != t;
 }

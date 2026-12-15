@@ -1,5 +1,6 @@
+import 'package:kyber_launcher/core/services/user_failure.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter/material.dart' as mt;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:kyber/kyber.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
@@ -18,8 +19,8 @@ class ModerationBanDialog extends StatefulWidget {
 }
 
 class _ModerationBanDialogState extends State<ModerationBanDialog> {
-  bool report = false;
   String? reason;
+  bool submitting = false;
   int selectedDurationIndex = 0;
   final Map<String, Duration> _durations = {
     '1 Day': const Duration(days: 1),
@@ -32,8 +33,9 @@ class _ModerationBanDialogState extends State<ModerationBanDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.l10n.text;
     return KyberContentDialog(
-      title: Text('Ban Player'.toUpperCase()),
+      title: Text(t('moderation.ban')),
       constraints: const BoxConstraints(
         maxWidth: 800,
         maxHeight: 600,
@@ -42,35 +44,38 @@ class _ModerationBanDialogState extends State<ModerationBanDialog> {
         children: [
           Text(widget.player.name),
           const SizedBox(height: 20),
-          const Text('BAN REASON'),
+          Text(t('moderation.reason')),
           const SizedBox(height: 5),
           SizedBox(
             width: 700,
             child: KyberInput(
-              placeholder: 'Enter the reason for the ban',
+              placeholder: t('moderation.reason'),
               onChanged: (value) => reason = value,
             ),
           ),
           const SizedBox(height: 20),
-          const Text('BAN DURATION'),
+          Text(t('moderation.duration')),
           const SizedBox(height: 5),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              KyberSegmentedControl<Duration>(
-                selectedIndex: selectedDurationIndex,
-                items: _durations.entries
-                    .map(
-                      (e) => KyberSegmentedControlItem(
-                        title: e.key,
-                        value: e.value,
-                      ),
-                    )
-                    .toList(),
-                onSelected: (index) =>
-                    setState(() => selectedDurationIndex = index),
-              ),
-            ],
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: KyberSegmentedControl<Duration>(
+              selectedIndex: selectedDurationIndex,
+              items: _durations.entries
+                  .map(
+                    (e) => KyberSegmentedControlItem(
+                      title: e.value == Duration.zero
+                          ? t('moderation.forever')
+                          : t(
+                              'moderation.days',
+                              params: {'days': e.value.inDays},
+                            ),
+                      value: e.value,
+                    ),
+                  )
+                  .toList(),
+              onSelected: (index) =>
+                  setState(() => selectedDurationIndex = index),
+            ),
           ),
         ],
       ),
@@ -80,32 +85,39 @@ class _ModerationBanDialogState extends State<ModerationBanDialog> {
             height: 20,
             color: kWhiteColor,
           ),
-          onPressed: () async {
-            await context.read<ModerationCubit>().banPlayer(
-              id: widget.player.id,
-              duration: _durations.values.elementAt(selectedDurationIndex),
-              reason: reason ?? '',
-            );
-            context.read<ModerationCubit>().loadPunishments();
-            Navigator.of(context).pop();
-            NotificationService.info(message: 'Player banned');
-          },
-          text: 'Ban Player',
-        ),
-        NormalButton(
-          onPressed: () => setState(() => report = !report),
-          iconData: report ? mt.Icons.check_circle : mt.Icons.circle_outlined,
-          label: const Row(
-            children: [
-              Icon(mt.Icons.remove_red_eye_outlined),
-              SizedBox(width: 6),
-              Text('REPORT'),
-            ],
-          ),
+          onPressed: submitting
+              ? null
+              : () async {
+                  final cubit = context.read<ModerationCubit>();
+                  setState(() => submitting = true);
+                  try {
+                    await cubit.banPlayer(
+                      id: widget.player.id,
+                      duration: _durations.values.elementAt(
+                        selectedDurationIndex,
+                      ),
+                      reason: reason ?? '',
+                    );
+                    if (!cubit.state.localControl)
+                      await cubit.loadPunishments();
+                  } on Object catch (error) {
+                    if (mounted) {
+                      setState(() => submitting = false);
+                      NotificationService.error(
+                        message: FailureArea.control.describe(error),
+                      );
+                    }
+                    return;
+                  }
+                  if (!context.mounted) return;
+                  Navigator.of(context).pop();
+                  NotificationService.info(message: t('moderation.banned'));
+                },
+          text: t('moderation.ban'),
         ),
         KyberButton(
           onPressed: () => Navigator.of(context).pop(),
-          text: 'Cancel',
+          text: t('common.cancel'),
         ),
       ],
     );

@@ -101,6 +101,10 @@ class DownloadOrchestrator with ChangeNotifier {
   final StreamController<ProgressUpdate> _extractionProgressUpdates =
       StreamController<ProgressUpdate>.broadcast();
   final Set<String> _rejectedServerHostedTasks = {};
+  final _pending = PendingDownloads();
+
+  Future<List<TaskRecord>> activeDownloads() async =>
+      _pending.merge(await FileDownloader().database.allRecords());
 
   Stream<TaskStatusUpdate> get statusUpdates => _statusUpdates.stream;
 
@@ -159,12 +163,11 @@ class DownloadOrchestrator with ChangeNotifier {
   Future<bool> enqueueDownload(DownloadRequest request) async {
     try {
       final resolved = await _linkResolver.resolve(request);
-      final tasks = await FileDownloader().database.allRecords();
+      final tasks = await activeDownloads();
       if (tasks.any(
-        (record) =>
-            record.status.isNotFinalState &&
-            (record.task.url == resolved.url ||
-                _isSameServerHostedDownload(record.task, request)),
+        (record) => request.linkType == DownloadLinkType.serverHosted
+            ? _isSameServerHostedDownload(record.task, request)
+            : record.task.url == resolved.url,
       )) {
         _logger.info('Download already in progress: ${resolved.filename}');
         return true;
@@ -179,26 +182,30 @@ class DownloadOrchestrator with ChangeNotifier {
         await _prepareServerHostedDownloadTarget(target, taskFilename);
       }
 
-      final result = await FileDownloader().enqueue(
-        DownloadTask(
-          url: resolved.url,
-          directory: target.directory,
-          filename: taskFilename,
-          displayName: request.displayName,
-          updates: Updates.statusAndProgress,
-          retries: 1,
-          priority: request.priority,
-          allowPause: true,
-          baseDirectory: BaseDirectory.root,
-          metaData: _encodeMetadata(request.metadata),
-          options: TaskOptions(
-            beforeTaskStart: _onBeforeStart,
-            onTaskStart: _onTaskStart,
-          ),
+      final task = DownloadTask(
+        url: resolved.url,
+        directory: target.directory,
+        filename: taskFilename,
+        displayName: request.displayName,
+        updates: Updates.statusAndProgress,
+        retries: 1,
+        priority: request.priority,
+        allowPause: true,
+        baseDirectory: BaseDirectory.root,
+        metaData: _encodeMetadata(request.metadata),
+        options: TaskOptions(
+          beforeTaskStart: _onBeforeStart,
+          onTaskStart: _onTaskStart,
         ),
       );
-
-      if (!result) {
+      _pending.track(task);
+      var accepted = false;
+      try {
+        accepted = await FileDownloader().enqueue(task);
+      } finally {
+        if (!accepted) _pending.finish(task);
+      }
+      if (!accepted) {
         NotificationService.error(
           message: Localization.current.text('failure.download'),
         );
@@ -286,14 +293,33 @@ class DownloadOrchestrator with ChangeNotifier {
       'Task status update: ${update.task.taskId} - ${update.status}',
     );
 
-    final isFinalStatus =
-        update.status == .canceled ||
-        update.status == .complete ||
-        update.status == .failed;
-    if (isFinalStatus) {
-      _rejectedServerHostedTasks.remove(update.task.taskId);
+    // The downloader marks a transfer complete before verification and installation.
+    if (update.status == .complete) _pending.track(update.task);
+    try {
+      await _processStatus(update);
+    } on Object catch (error, stack) {
+      _logger.warning('Download processing failed', error, stack);
+      if (update.status == .complete) {
+        _statusUpdates.add(
+          TaskStatusUpdate(
+            update.task,
+            TaskStatus.failed,
+            TaskException('Mod installation failed'),
+          ),
+        );
+        NotificationService.error(
+          message: FailureArea.importMod.describe(error),
+        );
+      }
+    } finally {
+      if (update.status.isFinalState || update.status == .paused) {
+        _pending.finish(update.task);
+        _rejectedServerHostedTasks.remove(update.task.taskId);
+      }
     }
+  }
 
+  Future<void> _processStatus(TaskStatusUpdate update) async {
     if (update.status == .complete) {
       final verified = await _verifyCompletedDownload(update);
       if (!verified || !await _installDownload(update)) {
@@ -310,10 +336,12 @@ class DownloadOrchestrator with ChangeNotifier {
         return;
       }
 
-      await sl.isReady<ModService>();
-      await sl.get<ModService>().refresh();
-
-      await _checkAndCancelDuplicates(update);
+      // Server files are read directly from their manifest, not the local library.
+      if (_decodeMetadata(update.task.metaData)?['source'] != 'serverHosted') {
+        await sl.isReady<ModService>();
+        await sl.get<ModService>().refresh();
+        await _checkAndCancelDuplicates(update);
+      }
     } else if (update.status == .failed) {
       if (_decodeMetadata(update.task.metaData)?['source'] == 'serverHosted') {
         await _deleteRejectedDownload(
@@ -738,6 +766,27 @@ class DownloadOrchestrator with ChangeNotifier {
     _progressUpdates.close();
     _extractionProgressUpdates.close();
     super.dispose();
+  }
+}
+
+class PendingDownloads {
+  final _tasks = <String, Task>{};
+
+  void track(Task task) => _tasks[task.taskId] = task;
+  void finish(Task task) => _tasks.remove(task.taskId);
+
+  List<TaskRecord> merge(Iterable<TaskRecord> records) {
+    final active = {
+      for (final record in records)
+        if (record.status.isNotFinalState) record.taskId: record,
+    };
+    for (final task in _tasks.values) {
+      active.putIfAbsent(
+        task.taskId,
+        () => TaskRecord(task, TaskStatus.running, 0, -1),
+      );
+    }
+    return active.values.toList();
   }
 }
 

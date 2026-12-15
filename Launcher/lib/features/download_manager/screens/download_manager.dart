@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/gestures.dart';
@@ -7,7 +8,6 @@ import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/routing/app_router.dart';
 import 'package:kyber_launcher/features/download_manager/models/download_state.dart';
-import 'package:kyber_launcher/features/download_manager/models/download_type.dart';
 import 'package:kyber_launcher/features/download_manager/providers/download_manager_cubit.dart';
 import 'package:kyber_launcher/features/nexusmods/services/nexusmods_service.dart';
 import 'package:kyber_launcher/features/settings/dialogs/chromium_download_dialog.dart';
@@ -58,12 +58,15 @@ class _DownloadManagerState extends State<DownloadManager> {
                     ),
                     child: BlocBuilder<DownloadCubit, DownloadState>(
                       builder: (context, state) {
-                        final tasks =
-                            state is DownloadLoaded ? state.tasks : <TaskRecord>[];
-                        final progressUpdate =
-                            state is DownloadLoaded ? state.progressUpdate : null;
-                        final currentDownload =
-                            state is DownloadLoaded ? state.currentDownload : null;
+                        final tasks = state is DownloadLoaded
+                            ? state.tasks
+                            : <TaskRecord>[];
+                        final progressUpdate = state is DownloadLoaded
+                            ? state.progressUpdate
+                            : null;
+                        final currentDownload = state is DownloadLoaded
+                            ? state.currentDownload
+                            : null;
 
                         final activeTasks = tasks
                             .where(
@@ -85,6 +88,30 @@ class _DownloadManagerState extends State<DownloadManager> {
                             Expanded(
                               child: Column(
                                 children: [
+                                  if (activeTasks.isEmpty &&
+                                      pausedTasks.isEmpty)
+                                    Expanded(
+                                      child: Center(
+                                        child: KyberEntrance(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const Icon(
+                                                FluentIcons.download,
+                                                size: 28,
+                                                color: kWhiteColor1,
+                                              ),
+                                              const SizedBox(height: 12),
+                                              Text(
+                                                context.l10n.text(
+                                                  'motion.noDownloads',
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   if (activeTasks.isNotEmpty)
                                     _ActiveDownloadsList(
                                       tasks: activeTasks,
@@ -130,15 +157,16 @@ class _DownloadManagerHeader extends StatelessWidget {
             child: Column(
               crossAxisAlignment: .start,
               children: [
-                Text(
-                  l10n.text('common.downloadManager'),
-                  style: const TextStyle(
-                    fontFamily: FontFamily.aurebesh,
-                    fontSize: 14,
-                    color: kWhiteColor1,
-                    height: 1,
+                if (l10n.locale.languageCode != 'zh')
+                  Text(
+                    l10n.text('common.downloadManager'),
+                    style: const TextStyle(
+                      fontFamily: FontFamily.aurebesh,
+                      fontSize: 14,
+                      color: kWhiteColor1,
+                      height: 1,
+                    ),
                   ),
-                ),
                 Text(
                   l10n.text('common.downloadManager'),
                   style: const TextStyle(
@@ -183,7 +211,10 @@ class _ActiveDownloadsList extends StatelessWidget {
           return _DownloadTaskItem(
             task: task,
             progressUpdate:
-                task.status == TaskStatus.running ? progressUpdate : null,
+                task.status == TaskStatus.running &&
+                    task.taskId == progressUpdate?.task.taskId
+                ? progressUpdate
+                : null,
           );
         },
       ),
@@ -330,17 +361,10 @@ class _DownloadTaskItem extends StatelessWidget {
             left: 0,
             right: 0,
             bottom: 0,
-            child: Container(
-              height: 3,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [kActiveColor, Colors.transparent],
-                  stops: [
-                    progressUpdate?.progress ?? 1 / 100,
-                    progressUpdate?.progress ?? 1 / 100,
-                  ],
-                ),
-              ),
+            child: KyberProgressTrack(
+              value: progressUpdate!.progress < 0
+                  ? null
+                  : progressUpdate!.progress,
             ),
           ),
       ],
@@ -375,12 +399,12 @@ class _CurrentDownloadFooter extends StatelessWidget {
   bool get _shouldShowPremiumBanner {
     if (currentDownload == null) return false;
 
-    final isNexusDownload = currentDownload!.task.url.contains('nexusmods') ||
+    final isNexusDownload =
+        currentDownload!.task.url.contains('nexusmods') ||
         currentDownload!.task.url.contains('nexus-cdn');
     if (!isNexusDownload) return false;
 
-    final isPremium =
-        sl.get<NexusModsService>().nexusUser?.isPremium ?? true;
+    final isPremium = sl.get<NexusModsService>().nexusUser?.isPremium ?? true;
 
     return isNexusDownload && !isPremium;
   }
@@ -453,8 +477,8 @@ class _NexusPremiumBanner extends StatelessWidget {
                 ),
                 recognizer: TapGestureRecognizer()
                   ..onTap = () => launchUrlString(
-                        'https://users.nexusmods.com/account/billing/premium',
-                      ),
+                    'https://users.nexusmods.com/account/billing/premium',
+                  ),
               ),
             ],
           ),
@@ -541,96 +565,45 @@ class _DownloadProgressIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final download = currentDownload ??
+    final download =
+        currentDownload ??
         tasks.firstWhere(
-          (e) => e.status == TaskStatus.paused || e.status == TaskStatus.enqueued,
+          (e) =>
+              e.status == TaskStatus.paused || e.status == TaskStatus.enqueued,
         );
-    final size = progressUpdate?.expectedFileSize ?? download.expectedFileSize;
-    final progress = progressUpdate?.progress ?? (download.progress) * 100;
-    final downloadType = DownloadTypeHelper.getDownloadType(download.task.url);
-
-    return Stack(
-      fit: StackFit.expand,
+    final update = progressUpdate?.task.taskId == download.taskId
+        ? progressUpdate
+        : null;
+    final size = update?.expectedFileSize ?? download.expectedFileSize;
+    final raw = update?.progress ?? download.progress;
+    final fraction = raw.isFinite && raw >= 0 ? raw.clamp(0.0, 1.0) : null;
+    final speed = update?.networkSpeed ?? 0;
+    return Row(
       children: [
-        _buildSourceIcon(downloadType),
-        _buildProgressBar(progress),
-        _buildProgressText(size, progress),
-        Positioned.fill(
-          child: Assets.icons.kblDownloadProgress.svg(),
+        const Icon(FluentIcons.download, size: 17),
+        const SizedBox(width: 12),
+        Expanded(flex: 3, child: KyberProgressTrack(value: fraction)),
+        const SizedBox(width: 14),
+        Flexible(
+          flex: 2,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              [
+                if (size > 0 && fraction != null)
+                  '${formatBytes((size * fraction).round(), 1)} / ${formatBytes(size, 1)}',
+                if (speed.isFinite && speed > 0)
+                  '${formatBytes((speed * 1000000).round(), 1)}/s',
+                if (fraction != null) '${(100 * fraction).floor()}%',
+              ].join('   '),
+              style: TextStyle(
+                color: kActiveColor,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
         ),
       ],
-    );
-  }
-
-  Widget _buildSourceIcon(DownloadType downloadType) {
-    return Positioned(
-      top: 15,
-      left: 5,
-      child: SizedBox(
-        height: 20,
-        width: 20,
-        child: switch (downloadType) {
-          .kyber => Assets.logos.kyberLight.svg(),
-          .nexus => Assets.logos.nexusMods.svg(),
-          .online => const Icon(
-              FluentIcons.globe,
-              color: kWhiteColor,
-            ),
-        },
-      ),
-    );
-  }
-
-  Widget _buildProgressBar(double progress) {
-    return Positioned(
-      top: 15,
-      left: 33,
-      right: 229,
-      bottom: 20,
-      child: AnimatedFractionallySizedBox(
-        widthFactor: progress >= 0.0 ? progress : 0.01,
-        alignment: Alignment.centerLeft,
-        duration: const Duration(milliseconds: 200),
-        child: Container(color: kActiveColor),
-      ),
-    );
-  }
-
-  Widget _buildProgressText(int size, double progress) {
-    final downloadedBytes = formatBytes((size * progress).toInt(), 1);
-    final totalBytes = formatBytes(size, 1);
-    final speed = formatBytes(
-      (progressUpdate?.networkSpeed.toInt() ?? 0) * 1000000,
-      1,
-    );
-    final percentage = (progress * 100).toInt();
-
-    return Positioned(
-      top: 15,
-      left: 563,
-      right: 5,
-      bottom: 19,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            downloadedBytes,
-            style: TextStyle(
-              fontFamily: FontFamily.battlefrontUI,
-              fontSize: 15,
-              color: kActiveColor,
-            ),
-          ),
-          Text(
-            ' / $totalBytes ($speed/s) $percentage%',
-            style: const TextStyle(
-              fontFamily: FontFamily.battlefrontUI,
-              fontSize: 15,
-              color: kWhiteColor,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

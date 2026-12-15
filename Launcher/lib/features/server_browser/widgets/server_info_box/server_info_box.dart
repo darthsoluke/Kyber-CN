@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/shared/ui/animations/kyber_motion.dart';
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -16,9 +17,9 @@ import 'package:kyber_launcher/features/mods/services/mod_service.dart';
 import 'package:kyber_launcher/features/reports/dialogs/report_player_dialog.dart';
 import 'package:kyber_launcher/features/server_browser/helpers/lan_server_helper.dart';
 import 'package:kyber_launcher/features/server_browser/models/server_filter.dart';
+import 'package:kyber_launcher/features/server_browser/models/lan_server_metadata.dart';
 import 'package:kyber_launcher/features/server_browser/providers/server_browser_cubit.dart';
 import 'package:kyber_launcher/features/server_browser/widgets/server_info_box/background_image.dart';
-import 'package:kyber_launcher/features/server_browser/widgets/server_info_box/download_progress.dart';
 import 'package:kyber_launcher/features/server_browser/widgets/server_info_box/header.dart';
 import 'package:kyber_launcher/features/server_browser/widgets/server_info_box/required_mods.dart';
 import 'package:kyber_launcher/features/tutorial/models/tutorials/server_browser_tutorial.dart';
@@ -330,59 +331,61 @@ class _ServerInfoBoxState extends State<ServerInfoBox> {
                 ),
               ),
               if (selectedIndex == 0 && snapshot.hasData) ...[
-                Container(
-                  decoration: const BoxDecoration(
-                    border: Border.symmetric(
-                      vertical: kDefaultBorder,
-                    ),
+                if (serverInfo.mods.isNotEmpty)
+                  ListenableBuilder(
+                    listenable: sl<ModService>(),
+                    builder: (context, _) {
+                      final missing = serverInfo.mods
+                          .where(
+                            (e) => !ModHelper.isInstalled(e.name, e.version),
+                          )
+                          .length;
+                      final hosted =
+                          serverInfo.meta[LanServerMetadata
+                                  .modSyncEnabledKey] ==
+                              '1' ||
+                          serverInfo.meta[LanServerMetadata.modPackageKey] ==
+                              '1';
+                      final ready = !hosted && missing == 0;
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        color: const Color(0xcc0a1016),
+                        child: Row(
+                          children: [
+                            Icon(
+                              ready
+                                  ? mt.Icons.check_circle_outline
+                                  : mt.Icons.layers_outlined,
+                              size: 17,
+                              color: ready
+                                  ? const Color(0xff82deb4)
+                                  : kActiveColor,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: KyberStatusText(
+                                context.l10n.text(
+                                  hosted
+                                      ? 'motion.required'
+                                      : ready
+                                      ? 'motion.ready'
+                                      : 'motion.missing',
+                                  params: {
+                                    'count': hosted
+                                        ? serverInfo.mods.length
+                                        : missing,
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
-                  child: BackgroundBlur(
-                    blurColorOpacity: .8,
-                    child: Container(
-                      height: 22,
-                      padding: const EdgeInsets.all(4),
-                      child:
-                          BlocBuilder<ServerBrowserCubit, ServerBrowserState>(
-                            buildWhen: (previous, current) =>
-                                previous.selectedServer !=
-                                    current.selectedServer ||
-                                previous.joiningServer != current.joiningServer,
-                            builder: (context, state) {
-                              return Stack(
-                                children: [
-                                  if (state.joiningServer != serverInfo) ...[
-                                    Positioned.fill(
-                                      child: ListenableBuilder(
-                                        listenable: sl<ModService>(),
-                                        builder: (_, _) {
-                                          final hasRequiredMods = serverInfo
-                                              .mods
-                                              .every(
-                                                (e) => ModHelper.isInstalled(
-                                                  e.name,
-                                                  e.version,
-                                                ),
-                                              );
-                                          return Container(
-                                            color: hasRequiredMods
-                                                ? Colors.green
-                                                : Colors.red,
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                  ] else ...[
-                                    const Positioned(
-                                      child: ServerDownloadProgress(),
-                                    ),
-                                  ],
-                                ],
-                              );
-                            },
-                          ),
-                    ),
-                  ),
-                ),
                 Flexible(
                   child: ServerRequiredMods(
                     server: serverInfo,
@@ -797,59 +800,5 @@ class _KyberContainerClipper extends CustomClipper<Path> {
   @override
   bool shouldReclip(covariant CustomClipper<Path> oldClipper) {
     return true;
-  }
-}
-
-class _DownloadItem extends StatefulWidget {
-  const _DownloadItem();
-
-  @override
-  State<_DownloadItem> createState() => _DownloadItemState();
-}
-
-class _DownloadItemState extends State<_DownloadItem> {
-  Server get server {
-    final info = context.read<ServerBrowserCubit>().state.selectedServer!;
-    if (info is ServerGroup) {
-      return info.serverInfo;
-    }
-
-    return info as Server;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return BlocBuilder<ServerBrowserCubit, ServerBrowserState>(
-      buildWhen: (previous, current) =>
-          previous.selectedServer != current.selectedServer ||
-          previous.joiningServer != current.joiningServer,
-      builder: (context, state) {
-        final hasRequiredMods = context
-            .read<ServerBrowserCubit>()
-            .hasAllRequiredMods();
-        if (state.selectedServer != server ||
-            server.mods.isEmpty ||
-            hasRequiredMods ||
-            !hasRequiredMods && state.joiningServer != server) {
-          return const SizedBox.shrink();
-        }
-
-        return Container(
-          decoration: BoxDecoration(
-            border: Border(
-              top: BorderSide(
-                color: decoColor.withValues(alpha: 0.5),
-              ),
-            ),
-          ),
-          height: 30,
-          child: const BackgroundBlur(
-            child: RepaintBoundary(
-              child: ServerDownloadProgress(),
-            ),
-          ),
-        );
-      },
-    );
   }
 }

@@ -2,9 +2,7 @@ import 'dart:io';
 
 import 'package:collection/collection.dart';
 import 'package:ffi/ffi.dart';
-import 'package:flutter/foundation.dart';
 import 'package:kyber/kyber.dart';
-import 'package:kyber_collection/kyber_collection.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/gen/rust/api/archive.dart';
 import 'package:kyber_launcher/injection_container.dart';
@@ -12,25 +10,13 @@ import 'package:kyber_launcher/main.dart';
 import 'package:logging/logging.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:rhttp/rhttp.dart';
 import 'package:win32/win32.dart';
 import 'package:win32_registry/win32_registry.dart';
 
-const _launcherInstallerRegistryPaths = <(RegistryHive, String)>[
-  (
-    RegistryHive.currentUser,
-    r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KyberLauncher_is1',
-  ),
-  (
-    RegistryHive.localMachine,
-    r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\KyberLauncher_is1',
-  ),
-  (
-    RegistryHive.localMachine,
-    r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KyberLauncher_is1',
-  ),
-];
+const kyberCnReleases = 'https://github.com/darthsoluke/Kyber-CN/releases';
+const _installerKey =
+    r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KyberCN.Win64_is1';
 
 String _bundledModulePath() =>
     join(dirname(Platform.resolvedExecutable), 'module');
@@ -59,25 +45,14 @@ extension VersionModuleExtension on VersionModule {
     }
   }
 
-  Future<String> getDownloadDir() async {
-    switch (this) {
-      case VersionModule.installer:
-        final tmpDir = await getTemporaryDirectory();
-
-        return join(
-          tmpDir.path,
-          'kyber_launcher_${DateTime.now().millisecondsSinceEpoch}',
-        );
-      case VersionModule.module:
-        return _bundledModulePath();
+  Future<void> setReleaseChannel(String channel) async {
+    if (this == VersionModule.module) {
+      await box.put('${name}_release_channel', channel);
     }
   }
 
-  Future<void> setReleaseChannel(String channel) async {
-    await box.put('${name}_release_channel', channel);
-  }
-
   String get releaseChannel {
+    if (this == VersionModule.installer) return 'KyberCN';
     return box.get('${name}_release_channel') as String? ?? 'stable';
   }
 
@@ -99,7 +74,7 @@ extension VersionModuleExtension on VersionModule {
   String get name {
     switch (this) {
       case VersionModule.installer:
-        return 'kyber-installer-win64';
+        return 'KyberCN.Win64';
       case VersionModule.module:
         return 'kyber-module';
     }
@@ -313,29 +288,19 @@ class ModuleVersionService {
   }
 
   bool isStandalone() {
+    if (!Platform.isWindows) return true;
+
+    RegistryKey? key;
     try {
-      for (final (hive, path) in _launcherInstallerRegistryPaths) {
-        RegistryKey? key;
-        try {
-          key = Registry.openPath(hive, path: path);
-          final installationPath = key.getStringValue('InstallLocation');
-          if (installationPath == null || installationPath.trim().isEmpty) {
-            continue;
-          }
-
-          return normalize(installationPath) !=
-              dirname(Platform.resolvedExecutable);
-        } on WindowsException {
-          continue;
-        } finally {
-          key?.close();
-        }
-      }
-
+      key = Registry.openPath(RegistryHive.currentUser, path: _installerKey);
+      final location = key.getStringValue('InstallLocation')?.trim();
+      return location == null ||
+          location.isEmpty ||
+          !equals(location, dirname(Platform.resolvedExecutable));
+    } on WindowsException {
       return true;
-    } catch (e) {
-      _logger.warning('Failed to check if standalone: $e');
-      return false;
+    } finally {
+      key?.close();
     }
   }
 
@@ -344,8 +309,8 @@ class ModuleVersionService {
     required String channel,
   }) async {
     if (module == VersionModule.installer) {
-      final version = await getLatestLauncherVersion(channel);
-      return version != null;
+      return channel.trim().toLowerCase() ==
+          module.releaseChannel.toLowerCase();
     }
 
     final rq = ServiceVersionsRequest(id: module.name, channel: channel);
@@ -361,13 +326,8 @@ class ModuleVersionService {
     String? channel,
     KyberGRPCService? service,
   }) async {
-    if (Platform.isMacOS && module == VersionModule.installer) {
-      return false;
-    }
-
-    if ((kDebugMode || kProfileMode) && module == VersionModule.installer) {
-      return false;
-    }
+    // KyberCN ships complete releases, not upstream launcher artifacts.
+    if (module == VersionModule.installer) return false;
 
     channel ??= module.releaseChannel;
     final rq = ServiceVersionsRequest(id: module.name, channel: channel);
@@ -390,23 +350,7 @@ class ModuleVersionService {
       return true;
     }
 
-    late bool updateAvailable;
-    if (module == VersionModule.installer) {
-      final latestVersion = await getLatestLauncherVersion();
-      if (latestVersion == 'DISCONTINUED' || latestVersion == null) {
-        _logger.info(
-          'The branch ${VersionModule.installer.releaseChannel} has been discontinued. Switching to main.',
-        );
-        await VersionModule.installer.setReleaseChannel('stable');
-        return true;
-      }
-
-      updateAvailable = latestVersion != currentVersion;
-    } else {
-      updateAvailable = latestVersion.version != currentVersion;
-    }
-
-    if (updateAvailable) {
+    if (latestVersion.version != currentVersion) {
       _logger.info(
         'New version available for ${module.name}: ${latestVersion.version}',
       );
@@ -428,8 +372,8 @@ class ModuleVersionService {
     KyberGRPCService? service,
     void Function(int, int)? onProgress,
   }) async {
-    if (!kReleaseMode && module == VersionModule.installer) {
-      return;
+    if (module == VersionModule.installer) {
+      throw UnsupportedError('KyberCN: $kyberCnReleases');
     }
 
     final x = service ?? sl.get<KyberGRPCService>();
@@ -450,17 +394,6 @@ class ModuleVersionService {
       return;
     }
 
-    if (module == VersionModule.installer && isStandalone()) {
-      NotificationService.showNotification(
-        message:
-            'The standalone version of the Launcher cannot be automatically updated.',
-      );
-      _logger.warning(
-        'The standalone version of the Launcher cannot be automatically updated.',
-      );
-      return;
-    }
-
     _logger.info('Updating ${module.name} to version ${latestVersion.version}');
 
     final download = await x.launcherClient.downloadUrl(
@@ -471,7 +404,7 @@ class ModuleVersionService {
       ),
     );
     final filename = basename(download.url).split('?').first;
-    final downloadDir = await module.getDownloadDir();
+    final downloadDir = _bundledModulePath();
     final downloadPath = join(downloadDir, filename);
     final downloadDirectory = Directory(downloadDir);
 
@@ -500,49 +433,16 @@ class ModuleVersionService {
     }
 
     _logger.fine('Extracting artifact...');
-
-    if (module == VersionModule.module) {
-      _prepareModuleDirectoryForOverwrite(downloadDir, includeModFiles: true);
-    }
+    _prepareModuleDirectoryForOverwrite(downloadDir, includeModFiles: true);
     await extract(filePath: downloadPath, targetDir: downloadDir);
-    if (module == VersionModule.module) {
-      _prepareModuleDirectoryForOverwrite(downloadDir, includeModFiles: true);
-    }
+    _prepareModuleDirectoryForOverwrite(downloadDir, includeModFiles: true);
 
     try {
       File(downloadPath).deleteSync();
     } catch (_) {}
 
     await box.put(module.name, latestVersion.version);
-    if (module == VersionModule.installer) {
-      await Process.run('sc', ['stop', 'MaximaBackgroundService']);
-      await Process.run(join(downloadDir, 'KyberLauncherInstaller.exe'), [
-        '/VERYSILENT',
-        '/FORCECLOSEAPPLICATIONS',
-        '/RESTARTAPPLICATIONS',
-      ], runInShell: true);
-
-      exit(0);
-    } else {
-      if (module == VersionModule.module) {
-        File(join(downloadDir, 'VERSION')).writeAsStringSync(
-          latestVersion.version,
-        );
-      }
-    }
-
+    File(join(downloadDir, 'VERSION')).writeAsStringSync(latestVersion.version);
     _logger.info('Updated ${module.name} to version ${latestVersion.version}');
-  }
-
-  Future<String?> getLatestLauncherVersion([String? releaseChannel]) async {
-    try {
-      final rawVersion = await Rhttp.getText(
-        'https://s3.kyber.gg/artifacts/launcher-versions/${releaseChannel ?? VersionModule.installer.releaseChannel}/latest-version',
-      );
-
-      return rawVersion.body.split(Platform.lineTerminator).first;
-    } catch (e) {
-      return null;
-    }
   }
 }

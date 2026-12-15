@@ -17,6 +17,7 @@ import 'package:kyber_launcher/features/kyber/helper/kyber_status_helper.dart';
 import 'package:kyber_launcher/features/kyber/providers/kyber_api_status_cubit.dart';
 import 'package:kyber_launcher/features/lightswitch/models/status.dart';
 import 'package:kyber_launcher/features/maxima/dialogs/maxima_game_not_found_dialog.dart';
+import 'package:kyber_launcher/features/maxima/helper/maxima_files.dart';
 import 'package:kyber_launcher/gen/rust/api/archive.dart';
 import 'package:kyber_launcher/gen/rust/api/maxima.dart';
 import 'package:kyber_launcher/injection_container.dart';
@@ -108,76 +109,34 @@ class MaximaCubit extends Cubit<MaximaState> {
       return;
     }
 
-    ProcessEnv.set('MAXIMA_LOG_LEVEL', kMaximaDebugLevel);
     emit(state.copyWith(status: MaximaStatus.starting));
-    await _checkDebugMaximaFiles();
-
-    if (!await _ensureMaximaFilesAvailable()) {
-      return emit(
-        const MaximaState(
-          status: MaximaStatus.error,
-          error: 'MissingMaximaFiles',
-        ),
-      );
-    }
-
-    logger.info('Initializing maxima');
-    final now = DateTime.now();
     try {
+      ProcessEnv.set('MAXIMA_LOG_LEVEL', kMaximaDebugLevel);
+      if (!await _ensureMaximaFilesAvailable()) {
+        return emitError('MissingMaximaFiles');
+      }
+
       await startMaxima();
+      logger.info('Maxima initialized');
+      if (await isLoggedIn()) {
+        await requestLogin(skipMaximaCheck: true);
+        return;
+      }
+      emit(state.copyWith(status: .loaded));
     } catch (e, s) {
-      logger.severe('Error starting maxima:', e, s);
+      logger.severe('Error initializing Maxima', e, s);
       if (e is AnyhowException &&
           e.message.contains('MaximaBackgroundServiceUnavailable')) {
-        emit(
-          const MaximaState(
-            status: MaximaStatus.error,
-            error: 'MaximaBackgroundServiceUnavailable',
-          ),
-        );
-        rethrow;
+        return emitError('MaximaBackgroundServiceUnavailable');
       }
 
       if (e is AnyhowException &&
           (e.message.contains('(os error 5)') ||
               s.toString().contains('(os error 5)'))) {
-        emit(
-          const MaximaState(
-            status: MaximaStatus.error,
-            error: 'MaximaFailedBackgroundService',
-          ),
-        );
-        rethrow;
+        return emitError('MaximaFailedBackgroundService');
       }
-
-      emit(MaximaState(status: MaximaStatus.error, error: e.toString()));
-      rethrow;
-    } finally {
-      final elapsedMs = DateTime.now().difference(now).inMilliseconds;
-      logger.info(
-        'Maxima initialized. (Took ${elapsedMs}ms)',
-      );
+      emitError(e.toString());
     }
-
-    final loggedIn = await isLoggedIn();
-    if (loggedIn) {
-      logger.info('Already logged in');
-      await requestLogin(skipMaximaCheck: true);
-
-      if (state.status == .error) {
-        return;
-      }
-
-      return emit(
-        state.copyWith(
-          loggedIn: true,
-          servicePlayer: state.servicePlayer,
-          status: .loaded,
-        ),
-      );
-    }
-
-    emit(state.copyWith(status: .loaded));
   }
 
   Future<void> logout() async {
@@ -204,7 +163,7 @@ class MaximaCubit extends Cubit<MaximaState> {
       logger.info('Downloading required files');
       emit(const MaximaState(status: .starting));
       await _downloadAndExtractMaximaFiles(
-        dirname(Platform.resolvedExecutable),
+        MaximaFiles.current().directory,
       );
       await init();
     } on Object catch (e) {
@@ -261,6 +220,7 @@ class MaximaCubit extends Cubit<MaximaState> {
 
     if (state.status != .loaded && !skipMaximaCheck) {
       await init(skipSetupCheck: true);
+      if (state.status != .loaded || state.loggedIn) return;
     }
 
     _loggingIn = true;
@@ -312,11 +272,7 @@ class MaximaCubit extends Cubit<MaximaState> {
       //   identifier: servicePlayer.id,
       // ));
 
-      logger
-        ..info(
-          'Logged in as ${servicePlayer.displayName} (${servicePlayer.pd})',
-        )
-        ..info('Requesting Kyber auth token');
+      logger.info('Requesting Kyber auth token');
 
       final authToken = await getAuthToken();
       final resp = await sl.get<KyberGRPCService>().login(authToken);
@@ -442,65 +398,21 @@ class MaximaCubit extends Cubit<MaximaState> {
     }
   }
 
-  Future<void> _checkDebugMaximaFiles() async {
-    if (!kDebugMode || Platform.isMacOS) {
-      return;
-    }
-
-    if (!Directory('.cache').existsSync()) {
-      logger.info('Downloading maxima');
-      Directory(
-        '.cache/maxima/maxima-x86_64-win64/',
-      ).createSync(recursive: true);
-      await Dio().download(
-        'https://s3.kyber.gg/artifacts/maxima-win64.zip',
-        '.cache/maxima.zip',
-      );
-      logger.info('Extracting maxima');
-      await extract(
-        filePath: '.cache/maxima.zip',
-        targetDir: '.cache/maxima/maxima-x86_64-win64/',
-      );
-      File('.cache/maxima.zip').deleteSync();
-    }
-
-    if (!File(
-      'build/windows/x64/runner/Debug/maxima-bootstrap.exe',
-    ).existsSync()) {
-      await File(
-        '.cache/maxima/maxima-x86_64-win64/maxima-bootstrap.exe',
-      ).copy('build/windows/x64/runner/Debug/maxima-bootstrap.exe');
-    }
-
-    if (Platform.isWindows) {
-      if (!File(
-        'build/windows/x64/runner/Debug/maxima-service.exe',
-      ).existsSync()) {
-        await File(
-          '.cache/maxima/maxima-x86_64-win64/maxima-service.exe',
-        ).copy('build/windows/x64/runner/Debug/maxima-service.exe');
-      }
-    }
-  }
-
   Future<bool> _ensureMaximaFilesAvailable() async {
     if (!Platform.isWindows) {
       return true;
     }
 
-    final currentDir = dirname(Platform.resolvedExecutable);
-    final serviceFile = File(join(currentDir, 'maxima-service.exe'));
-    final bootstrapFile = File(join(currentDir, 'maxima-bootstrap.exe'));
-
-    if (serviceFile.existsSync() && bootstrapFile.existsSync()) {
-      return true;
-    }
+    final files = MaximaFiles.current();
+    if (files.available) return true;
+    if (files.bundled) return false;
+    final currentDir = files.directory;
 
     logger.warning('Maxima files missing in $currentDir. Attempting recovery.');
 
     await _copyMaximaFilesFromCache(currentDir);
 
-    if (serviceFile.existsSync() && bootstrapFile.existsSync()) {
+    if (files.available) {
       logger.info('Recovered missing Maxima files from local cache');
       return true;
     }
@@ -511,7 +423,7 @@ class MaximaCubit extends Cubit<MaximaState> {
       logger.warning('Failed to recover Maxima files automatically', e, s);
     }
 
-    return serviceFile.existsSync() && bootstrapFile.existsSync();
+    return files.available;
   }
 
   Future<void> _copyMaximaFilesFromCache(String targetDir) async {

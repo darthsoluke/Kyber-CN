@@ -72,6 +72,12 @@ enum FailureArea {
         any(['disk full', 'no space left', 'not enough space'])) {
       return 'failure.storage';
     }
+    if (has('host_session_write') ||
+        has('无法删除要被替换的文件') ||
+        has('unable to remove the file to be replaced'))
+      return 'room.sessionWrite';
+    if (has('no available udp host port') || has('no available tcp host port'))
+      return 'room.autoPortFailed';
     if (osCode == 32 || has('being used by another process'))
       return 'failure.inUse';
     if (osCode == 5 ||
@@ -156,10 +162,19 @@ enum FailureArea {
       return 'failure.service';
     if (has('downloadurl') || has('compatibility build'))
       return 'room.download';
+    if (any([
+      'dedicated cleanup required',
+      'failed to stop the external',
+      'server may still be running',
+    ]))
+      return 'failure.stop';
     if (has('already in use') ||
         has('reserved for lan') ||
         has('failed to bind'))
       return 'room.portBusy';
+    if (has('room mod loadout changed')) return 'room.modsChanged';
+    if (has('running game mod mismatch')) return 'failure.gameModsChanged';
+    if (has('disconnected before joining')) return 'failure.joinLost';
     if (has('already running') || has('close the running bfii'))
       return 'room.closeGame';
     if (has('kyber unloaded') || has('game process exited before readiness'))
@@ -180,6 +195,9 @@ enum FailureArea {
       'sha-256 mismatch',
     ]))
       return 'failure.hash';
+    if (has('mod transfer conflict')) return 'pack.conflict';
+    if (has('missing package')) return 'pack.incomplete';
+    if (has('package already exists')) return 'pack.exists';
     if (has('manifest') && (this == join || this == modSync))
       return 'failure.modSync';
     if (any([

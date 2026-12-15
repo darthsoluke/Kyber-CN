@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:kyber_launcher/main.dart' show box;
+import 'package:kyber_launcher/features/server_browser/models/lan_server_metadata.dart';
 import 'package:kyber_launcher/features/server_host/services/public_invite_controller.dart';
 import 'package:kyber_collection/kyber_collection.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
@@ -27,7 +29,7 @@ enum ExternalDedicatedHostStatus {
   bool accepts(ExternalDedicatedHostStatus next) {
     if (next == this) return true;
     return switch (this) {
-      idle => next == starting || next == running,
+      idle => next == starting || next == running || next == failed,
       starting => next == running || next == stopping || next == failed,
       running => next == stopping || next == failed,
       stopping => next == idle || next == failed,
@@ -43,6 +45,8 @@ class ExternalDedicatedHostState {
     this.serverName,
     this.port,
     this.interfacePort,
+    this.discoveryPort = LanServerProtocol.discoveryPort,
+    this.modSyncPort = LanServerProtocol.defaultModSyncPort,
     this.stdoutPath,
     this.stderrPath,
     this.error,
@@ -60,6 +64,8 @@ class ExternalDedicatedHostState {
   final String? serverName;
   final int? port;
   final int? interfacePort;
+  final int discoveryPort;
+  final int modSyncPort;
   final String? stdoutPath;
   final String? stderrPath;
   final String? error;
@@ -76,6 +82,8 @@ class ExternalDedicatedHostState {
     String? serverName,
     int? port,
     int? interfacePort,
+    int? discoveryPort,
+    int? modSyncPort,
     String? stdoutPath,
     String? stderrPath,
     String? error,
@@ -89,6 +97,8 @@ class ExternalDedicatedHostState {
       serverName: serverName ?? this.serverName,
       port: port ?? this.port,
       interfacePort: interfacePort ?? this.interfacePort,
+      discoveryPort: discoveryPort ?? this.discoveryPort,
+      modSyncPort: modSyncPort ?? this.modSyncPort,
       stdoutPath: stdoutPath ?? this.stdoutPath,
       stderrPath: stderrPath ?? this.stderrPath,
       error: error ?? this.error,
@@ -115,7 +125,49 @@ class ExternalDedicatedHostCancelledException
     : super('Dedicated server startup was cancelled.');
 }
 
+class DedicatedHostReport {
+  DedicatedHostReport(this.lines);
+
+  final List<String> lines;
+
+  String? _session(String prefix) {
+    final pattern = RegExp('^$prefix: ([0-9]+-[0-9]+)\$');
+    return lines.map(pattern.firstMatch).nonNulls.firstOrNull?.group(1);
+  }
+
+  int? _port(String key) {
+    final prefix = '$key: ';
+    final line = lines.where((value) => value.startsWith(prefix)).firstOrNull;
+    return line == null ? null : int.parse(line.substring(prefix.length));
+  }
+
+  int get gamePort => _port('Server UDP port')!;
+  int get interfacePort => _port('Interface port') ?? 19103;
+  int get discoveryPort =>
+      _port('Discovery UDP port') ?? LanServerProtocol.discoveryPort;
+  int get modSyncPort =>
+      _port('Mod sync TCP port') ?? LanServerProtocol.defaultModSyncPort;
+  bool get modSyncEnabled => lines.contains('Mod sync: enabled');
+
+  String? get created => _session('Dedicated session created');
+  String? get session => created ?? _session('Dedicated session');
+  bool get running => lines.any(
+    (line) => line.startsWith('Dedicated host process: running (PID: '),
+  );
+  bool get partial => lines.any(
+    (line) => line.startsWith('Dedicated host process: partial (PID: '),
+  );
+  bool confirmsStopped(int exitCode) =>
+      exitCode == 0 &&
+      !running &&
+      !partial &&
+      lines.contains('Dedicated host process: not running');
+}
+
 class ExternalDedicatedHostService extends ChangeNotifier {
+  String? _session;
+  String? _roomPassword;
+  String? get roomPassword => _state.isRunning ? _roomPassword : null;
   final sharing = PublicInviteController();
   ExternalDedicatedHostState _state = const ExternalDedicatedHostState.idle();
   Future<void>? _startInFlight;
@@ -128,6 +180,15 @@ class ExternalDedicatedHostService extends ChangeNotifier {
   int _healthFailureCount = 0;
 
   ExternalDedicatedHostState get state => _state;
+  bool get hasActiveSession => switch (_state.status) {
+    ExternalDedicatedHostStatus.idle => false,
+    ExternalDedicatedHostStatus.failed => needsCleanup,
+    _ => true,
+  };
+  bool get lanRuleUnconfirmed =>
+      _state.logs.any((line) => line.startsWith('LAN_RULE_UNCONFIRMED:'));
+  bool get needsCleanup =>
+      _state.status == ExternalDedicatedHostStatus.failed && _session != null;
 
   Future<void> start({
     required String serverName,
@@ -151,7 +212,11 @@ class ExternalDedicatedHostService extends ChangeNotifier {
       );
     }
 
-    if (_state.status == ExternalDedicatedHostStatus.running) {
+    if (needsCleanup) {
+      throw const ExternalDedicatedHostException('Dedicated cleanup required');
+    }
+    if (_state.status == ExternalDedicatedHostStatus.running ||
+        _session != null) {
       throw const ExternalDedicatedHostException(
         'A BFII host server is already running.',
       );
@@ -175,7 +240,9 @@ class ExternalDedicatedHostService extends ChangeNotifier {
       password: password,
       passwordPresent: passwordPresent,
       modSyncEnabled: modSyncEnabled,
-      collection: collection.copyWith(mods: List.unmodifiable(collection.mods)),
+      collection: collection.copyWith(
+        mods: List.unmodifiable(collection.mods.map((m) => m.copyWith())),
+      ),
       mapEntries: mapEntries,
       startupCommands: startupCommands,
       onProgress: onProgress,
@@ -184,7 +251,9 @@ class ExternalDedicatedHostService extends ChangeNotifier {
     try {
       await operation;
     } on Object catch (error) {
-      if (_state.status == ExternalDedicatedHostStatus.starting) {
+      if (_state.status == ExternalDedicatedHostStatus.starting ||
+          (_state.status == ExternalDedicatedHostStatus.stopping &&
+              _session != null)) {
         final message = error is ExternalDedicatedHostException
             ? error.message
             : 'Dedicated server startup failed: $error';
@@ -205,15 +274,19 @@ class ExternalDedicatedHostService extends ChangeNotifier {
   }
 
   Future<void> cancelStart() async {
-    if (_state.status != ExternalDedicatedHostStatus.starting) {
+    if (_state.status == ExternalDedicatedHostStatus.starting) {
+      _startCancellationRequested = true;
+      _setState(_state.copyWith(status: ExternalDedicatedHostStatus.stopping));
+      _appendLog('Dedicated server startup cancellation requested.');
+      try {
+        _cancelSignal?.createSync();
+      } on FileSystemException catch (error) {
+        _appendLog(error.message);
+      }
+    } else if (!_startCancellationRequested ||
+        _state.status != ExternalDedicatedHostStatus.stopping) {
       return;
     }
-
-    _startCancellationRequested = true;
-    _appendLog('Dedicated server startup cancellation requested.');
-    _setState(_state.copyWith(status: ExternalDedicatedHostStatus.stopping));
-    final signal = _cancelSignal;
-    if (signal != null) signal.createSync();
 
     final inFlight = _startInFlight;
     if (inFlight != null) {
@@ -222,7 +295,7 @@ class ExternalDedicatedHostService extends ChangeNotifier {
       } on ExternalDedicatedHostCancelledException {
         // Cancellation is the expected terminal state for this operation.
       } on Object {
-        // The original start caller owns non-cancellation error reporting.
+        if (_session != null) rethrow;
       }
     }
 
@@ -336,12 +409,11 @@ class ExternalDedicatedHostService extends ChangeNotifier {
             'Checking that no BFII process conflicts with startup...',
             'Using passwordless direct host mode; EA passwords are not passed.',
             'BFII license mode: ${launchConfig.licenseMode.value}.',
-            if (serverHostedModSync)
-              'Server-hosted mod downloads enabled on TCP 26212.',
+            if (serverHostedModSync) 'Server-hosted mod downloads requested.',
             if (!modSyncRequested) 'Server-hosted mod downloads disabled.',
             if (modSyncRequested && !serverHostedModSync)
               'Server-hosted mod downloads skipped: no Mods are selected.',
-            'Dedicated control interface: 127.0.0.1:$serverInterfacePort.',
+            'Requesting a local control port.',
             'Starting external BFII host helper...',
           ],
         ),
@@ -361,14 +433,14 @@ class ExternalDedicatedHostService extends ChangeNotifier {
       _emitProgressLine(
         onProgress,
         serverHostedModSync
-            ? 'Server-hosted mod downloads enabled on TCP 26212.'
+            ? 'Server-hosted mod downloads requested.'
             : modSyncRequested
             ? 'Server-hosted mod downloads skipped: no Mods are selected.'
             : 'Server-hosted mod downloads disabled.',
       );
       _emitProgressLine(
         onProgress,
-        'Dedicated control interface: 127.0.0.1:$serverInterfacePort.',
+        'Requesting a local control port.',
       );
       _emitProgressLine(onProgress, 'Starting external BFII host helper...');
 
@@ -434,17 +506,23 @@ class ExternalDedicatedHostService extends ChangeNotifier {
         stderrSub: stderrSub,
       );
 
-      if (_startCancellationRequested) {
-        if (exitCode == 0 && _hasReadyOutput(stdoutLines)) {
-          await _stopRuntimeAfterFailedStart(
-            port: port,
-            onProgress: onProgress,
-          );
+      final report = DedicatedHostReport(stdoutLines);
+      if (!_startCancellationRequested &&
+          exitCode == 0 &&
+          report.session != null &&
+          _hasReadyOutput(stdoutLines)) {
+        _session = report.session;
+        _roomPassword = passwordPresent ? password : null;
+        _setRunning(report);
+        // Keep the exact root paths, not an editable collection ID.
+        try {
+          await box.put('dedicatedLoadout', {
+            'session': report.session,
+            'mods': collection.mods.toList(),
+          });
+        } on Object catch (error) {
+          _appendLog('Could not save room loadout: $error');
         }
-        throw const ExternalDedicatedHostCancelledException();
-      }
-      if (exitCode == 0 && _hasReadyOutput(stdoutLines)) {
-        _setRunning(stdoutLines);
         _emitProgressLine(
           onProgress,
           'External BFII host helper completed; server process is running.',
@@ -453,9 +531,12 @@ class ExternalDedicatedHostService extends ChangeNotifier {
         return;
       }
 
-      if (exitCode == 0) {
-        await _stopRuntimeAfterFailedStart(port: port, onProgress: onProgress);
+      _session = report.created;
+      if (_session != null) {
+        _setState(_state.copyWith(port: report.gamePort));
+        await _stopOwned(report.gamePort, onProgress: onProgress);
       }
+      _throwIfStartCancelled();
       final reason = stderrLines
           .where((line) => line.startsWith('HOST_ERROR: '))
           .lastOrNull;
@@ -487,49 +568,31 @@ class ExternalDedicatedHostService extends ChangeNotifier {
     }
   }
 
-  Future<void> _stopRuntimeAfterFailedStart({
-    required int port,
+  Future<void> _stopOwned(
+    int port, {
     HostStartProgressSink? onProgress,
   }) async {
-    _emitProgressLine(
-      onProgress,
-      'Startup failed; stopping any leftover BFII host-server processes.',
-    );
-    try {
-      final runtime = sl
-          .get<DedicatedHostUserConfigService>()
-          .resolveRuntimeLayout();
-      final result = await Process.run(
-        'powershell.exe',
-        _powerShellArgs(runtime.scriptPath, [
-          '-Action',
-          'Stop',
-          '-ServerPort',
-          port.toString(),
-        ]),
-        workingDirectory: runtime.workingDirectory,
+    for (final action in ['Stop', 'Status']) {
+      final result = await _runRuntimeAction(action, port: port);
+      final stdout = result.stdout as String;
+      _appendProcessRunOutput(
+        stdout: stdout,
+        stderr: result.stderr as String,
+        onProgress: onProgress,
       );
-
-      final stdout = (result.stdout as String).trim();
-      final stderr = (result.stderr as String).trim();
-      if (stdout.isNotEmpty) {
-        for (final line in const LineSplitter().convert(stdout)) {
-          _appendLog(line);
-          _emitProgressLine(onProgress, line);
-        }
+      final report = DedicatedHostReport(const LineSplitter().convert(stdout));
+      if (action == 'Status'
+          ? !report.confirmsStopped(result.exitCode)
+          : result.exitCode != 0) {
+        throw ExternalDedicatedHostException(
+          'Failed to stop the external BFII host on port $port: '
+          '$action exited with code ${result.exitCode}. '
+          'The server may still be running.',
+        );
       }
-      if (stderr.isNotEmpty) {
-        for (final line in const LineSplitter().convert(stderr)) {
-          final logLine = 'ERR: $line';
-          _appendLog(logLine);
-          _emitProgressLine(onProgress, logLine);
-        }
-      }
-    } on Object catch (e) {
-      final message = 'Failed to run dedicated cleanup after startup error: $e';
-      _appendLog(message);
-      _emitProgressLine(onProgress, message);
     }
+    _session = null;
+    _roomPassword = null;
   }
 
   Future<void> recover() async {
@@ -542,23 +605,47 @@ class ExternalDedicatedHostService extends ChangeNotifier {
     _recovering = true;
     try {
       final port = Preferences.hostServer.port;
-      final result = await _runRuntimeAction('Status', port: port);
+      final result = await _runRuntimeAction(
+        'Status',
+        port: port,
+        discover: true,
+      );
       final stdout = result.stdout as String;
+      final lines = const LineSplitter().convert(stdout.trim());
+      final report = DedicatedHostReport(lines);
       if (_state.status != ExternalDedicatedHostStatus.idle ||
           result.exitCode != 0 ||
-          !_statusReportsRunning(stdout)) {
+          report.session == null ||
+          (!report.running && !report.partial)) {
         return;
       }
 
-      final lines = const LineSplitter().convert(stdout.trim());
+      final actualPort = report.gamePort;
+      final serverName = Preferences.hostServer.name;
+      _session = report.session;
+      _roomPassword = Preferences.hostServer.password;
+      final snapshot = box.get('dedicatedLoadout') as Map?;
+      final loadout = snapshot?['session'] == report.session
+          ? ModCollectionMetaData(
+              localId: report.session!,
+              title: serverName,
+              mods: List<CollectionMod>.from(snapshot!['mods'] as List),
+            )
+          : null;
       _setState(
         ExternalDedicatedHostState(
-          status: ExternalDedicatedHostStatus.running,
+          status: report.partial
+              ? ExternalDedicatedHostStatus.failed
+              : ExternalDedicatedHostStatus.running,
+          error: report.partial ? 'Dedicated server startup failed.' : null,
+          hostCollection: loadout,
           pid: _parseStatusPid(stdout),
-          serverName: Preferences.hostServer.name,
-          modSyncEnabled: lines.contains('Mod sync: enabled'),
-          port: port,
-          interfacePort: 19103,
+          serverName: serverName,
+          modSyncEnabled: report.modSyncEnabled,
+          port: actualPort,
+          interfacePort: report.interfacePort,
+          discoveryPort: report.discoveryPort,
+          modSyncPort: report.modSyncPort,
           stdoutPath: _parseStatusPath(lines, 'stdout:'),
           stderrPath: _parseStatusPath(lines, 'stderr:'),
           startedAt: DateTime.now(),
@@ -568,7 +655,7 @@ class ExternalDedicatedHostService extends ChangeNotifier {
           ],
         ),
       );
-      _startHealthMonitor();
+      if (report.running) _startHealthMonitor();
     } on Object {
       // Recovery is best effort. A missing or unconfigured runtime should not
       // turn normal Launcher startup into a visible host failure.
@@ -580,6 +667,7 @@ class ExternalDedicatedHostService extends ChangeNotifier {
   Future<ProcessResult> _runRuntimeAction(
     String action, {
     required int port,
+    bool discover = false,
   }) async {
     final runtime = sl
         .get<DedicatedHostUserConfigService>()
@@ -591,18 +679,16 @@ class ExternalDedicatedHostService extends ChangeNotifier {
         action,
         '-ServerPort',
         port.toString(),
+        if (discover) '-Discover',
+        if (action == 'Stop') ...['-ExpectedSession', _session!],
       ]),
       workingDirectory: runtime.workingDirectory,
     );
   }
 
-  bool _statusReportsRunning(String stdout) {
-    return stdout.contains('Dedicated host process: running');
-  }
-
   int? _parseStatusPid(String stdout) {
     final match = RegExp(
-      r'Dedicated host process: running \(PID: (\d+),',
+      r'Dedicated host process: (?:running|partial) \(PID: (\d+),',
     ).firstMatch(stdout);
     return match == null ? null : int.tryParse(match.group(1)!);
   }
@@ -641,7 +727,10 @@ class ExternalDedicatedHostService extends ChangeNotifier {
       if (_state.status != ExternalDedicatedHostStatus.running ||
           session != _state.startedAt)
         return;
-      if (result.exitCode == 0 && _statusReportsRunning(stdout)) {
+      final report = DedicatedHostReport(const LineSplitter().convert(stdout));
+      if (result.exitCode == 0 &&
+          report.running &&
+          report.session == _session) {
         _healthFailureCount = 0;
         final pid = _parseStatusPid(stdout);
         if (pid != null && pid != _state.pid) {
@@ -675,7 +764,11 @@ class ExternalDedicatedHostService extends ChangeNotifier {
   }
 
   Future<void> cleanupOrphans({HostStartProgressSink? onProgress}) async {
-    if (_state.status == ExternalDedicatedHostStatus.failed) await stop();
+    if (!needsCleanup)
+      throw const ExternalDedicatedHostException(
+        'No owned session to clean up',
+      );
+    await stop();
   }
 
   Future<void> stop() async {
@@ -697,61 +790,16 @@ class ExternalDedicatedHostService extends ChangeNotifier {
 
   Future<void> _stopInternal() async {
     final port = _state.port ?? Preferences.hostServer.port;
-    final startupWasActive =
-        _startInFlight != null ||
-        _state.status == ExternalDedicatedHostStatus.starting ||
+    if (_state.status == ExternalDedicatedHostStatus.starting ||
         (_state.status == ExternalDedicatedHostStatus.stopping &&
-            _startCancellationRequested);
-    if (startupWasActive) {
-      await cancelStart();
-      if (_state.status == ExternalDedicatedHostStatus.idle) return;
-    } else if (_state.status == ExternalDedicatedHostStatus.idle) {
-      return;
+            _startCancellationRequested)) {
+      return cancelStart();
     }
+    if (_state.status == ExternalDedicatedHostStatus.idle) return;
 
-    _healthTimer?.cancel();
     _setState(_state.copyWith(status: ExternalDedicatedHostStatus.stopping));
     try {
-      final runtime = sl
-          .get<DedicatedHostUserConfigService>()
-          .resolveRuntimeLayout();
-      final result = await Process.run(
-        'powershell.exe',
-        _powerShellArgs(runtime.scriptPath, [
-          '-Action',
-          'Stop',
-          '-ServerPort',
-          port.toString(),
-        ]),
-        workingDirectory: runtime.workingDirectory,
-      );
-
-      _appendProcessRunOutput(
-        stdout: result.stdout as String,
-        stderr: result.stderr as String,
-      );
-
-      if (result.exitCode != 0) {
-        throw ExternalDedicatedHostException(
-          'Failed to stop the external BFII host on port $port: the helper '
-          'exited with code ${result.exitCode}. The server may still be '
-          'running; review the stop output and stop BFII/Kyber host processes '
-          'manually before retrying.',
-        );
-      }
-
-      final status = await _runRuntimeAction('Status', port: port);
-      final statusStdout = status.stdout as String;
-      _appendProcessRunOutput(
-        stdout: statusStdout,
-        stderr: status.stderr as String,
-      );
-      if (status.exitCode != 0 || _statusReportsRunning(statusStdout)) {
-        throw ExternalDedicatedHostException(
-          'The stop helper returned, but the dedicated BFII host still '
-          'reports as running on port $port.',
-        );
-      }
+      if (_session != null) await _stopOwned(port);
 
       _setState(
         ExternalDedicatedHostState(
@@ -919,34 +967,22 @@ class ExternalDedicatedHostService extends ChangeNotifier {
     _setState(_state.copyWith(logs: _tail([..._state.logs, line], 180)));
   }
 
-  void _setRunning(List<String> stdoutLines) {
+  void _setRunning(DedicatedHostReport report) {
+    final stdoutLines = report.lines;
     _setState(
       _state.copyWith(
         status: ExternalDedicatedHostStatus.running,
         pid: _parseHostPid(stdoutLines),
-        interfacePort: _parseInterfacePort(stdoutLines) ?? _state.interfacePort,
+        port: report.gamePort,
+        interfacePort: report.interfacePort,
+        discoveryPort: report.discoveryPort,
+        modSyncPort: report.modSyncPort,
+        modSyncEnabled: report.modSyncEnabled,
         stdoutPath: _parsePath(stdoutLines, 'Server log:'),
         startedAt: DateTime.now(),
       ),
     );
     _startHealthMonitor();
-  }
-
-  int? _parseInterfacePort(List<String> lines) {
-    final patterns = [
-      RegExp(r'\[RPC\] Started interface server on port (\d+)'),
-      RegExp(r'Interface port:\s*(\d+)'),
-    ];
-    for (final line in lines) {
-      for (final pattern in patterns) {
-        final match = pattern.firstMatch(line);
-        if (match != null) {
-          return int.tryParse(match.group(1)!);
-        }
-      }
-    }
-
-    return null;
   }
 
   Future<void> _cleanupHelperStreams({

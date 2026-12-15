@@ -1,6 +1,5 @@
 import 'package:kyber_launcher/core/services/user_failure.dart';
 import 'dart:async';
-import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +8,7 @@ import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
 import 'package:kyber_launcher/core/services/app_settings.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
+import 'package:kyber_launcher/features/maxima/helper/maxima_files.dart';
 import 'package:kyber_launcher/features/maxima/providers/maxima_cubit.dart';
 import 'package:kyber_launcher/features/patreon/services/patreon_service.dart';
 import 'package:kyber_launcher/gen/fonts.gen.dart';
@@ -150,7 +150,7 @@ class _MaximaLoginState extends State<MaximaLogin> {
 
   void _copyPath() {
     unawaited(
-      Clipboard.setData(ClipboardData(text: Directory.current.path)),
+      Clipboard.setData(ClipboardData(text: MaximaFiles.current().directory)),
     );
     NotificationService.success(
       message: 'The path has been copied to your clipboard',
@@ -487,7 +487,7 @@ class MaximaErrorWidget extends StatelessWidget {
         error: error.isEmpty ? 'An error occurred' : error,
         onLogout: () => context.read<MaximaCubit>().logout(),
         onCopyPath: () async {
-          await Clipboard.setData(.new(text: Directory.current.path));
+          await Clipboard.setData(.new(text: MaximaFiles.current().directory));
 
           if (!context.mounted) return;
 

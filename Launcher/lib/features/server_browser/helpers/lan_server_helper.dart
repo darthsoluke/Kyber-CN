@@ -68,15 +68,25 @@ class LanServerHelper {
     bool requiresPassword = false,
   }) async {
     final invite = SakuraFrpDiscoveryService.parseInvite(address);
+    final server = await discoverAddress(
+      address: invite?.host ?? address,
+      port: invite?.gamePort ?? port,
+      invite: invite,
+      discoveryService: discoveryService,
+      sakuraFrpDiscoveryService: sakuraFrpDiscoveryService,
+    );
+    return _acceptDirectServer(server, requiresPassword: requiresPassword);
+  }
+
+  static Future<Server> discoverAddress({
+    required String address,
+    required int? port,
+    required SakuraFrpEndpoint? invite,
+    required LanServerDiscoveryService discoveryService,
+    required SakuraFrpDiscoveryService sakuraFrpDiscoveryService,
+  }) async {
     if (invite != null) {
-      final server = await discoveryService.discoverExternalEndpoint(
-        host: invite.host,
-        metadataPort: invite.metadataPort,
-        gamePort: invite.gamePort,
-        source: invite.source,
-        publicModSyncBaseUrl: invite.modSyncBaseUrl,
-      );
-      return _acceptDirectServer(server, requiresPassword: requiresPassword);
+      return discoveryService.discoverSakuraEndpoint(invite);
     }
     List<SakuraFrpEndpoint> storedEndpoints;
     try {
@@ -95,15 +105,8 @@ class LanServerHelper {
     }
 
     for (final endpoint in storedEndpoints) {
-      late final Server server;
       try {
-        server = await discoveryService.discoverExternalEndpoint(
-          host: endpoint.host,
-          metadataPort: endpoint.metadataPort,
-          gamePort: endpoint.gamePort,
-          source: endpoint.source,
-          publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
-        );
+        return await discoveryService.discoverSakuraEndpoint(endpoint);
       } on Object catch (error, stackTrace) {
         _logger
           ..warning(
@@ -112,22 +115,12 @@ class LanServerHelper {
             'gamePort=${endpoint.gamePort} error=$error',
           )
           ..finer(stackTrace.toString());
-        continue;
       }
-
-      return _acceptDirectServer(
-        server,
-        requiresPassword: requiresPassword,
-      );
     }
 
-    final server = await discoveryService.discoverPublicAddress(
+    return discoveryService.discoverPublicAddress(
       host: address,
       gamePort: port,
-    );
-    return _acceptDirectServer(
-      server,
-      requiresPassword: requiresPassword,
     );
   }
 

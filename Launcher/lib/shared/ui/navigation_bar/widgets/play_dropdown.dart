@@ -81,31 +81,33 @@ class PlayDropdownState extends State<PlayDropdown> {
             ),
           );
         },
-        child: NavigationBarItem(
-          item: widget.entry,
-          onTap: () async {
-            if (widget.active) {
-              onTap();
-            }
+        child: MouseRegion(
+          onEnter: (_) => widget.onHover(true),
+          onExit: (_) => widget.onHover(false),
+          child: NavigationBarItem(
+            item: widget.entry,
+            onTap: () async {
+              if (widget.active) {
+                onTap();
+              }
 
-            widget.onTap();
-          },
-          onHover: (value) => widget.onHover(value),
-          active: widget.active,
-          hover: widget.hover,
-          child: Row(
-            children: [
-              Icon(
-                mt.Icons.arrow_drop_down_outlined,
-                size: 18,
-                color: widget.hover
-                    ? kActiveColor
-                    : widget.active
-                    ? kWhiteColor
-                    : kInactiveColor,
-              ),
-              const SizedBox(width: 0),
-            ],
+              widget.onTap();
+            },
+            active: widget.active,
+            child: Row(
+              children: [
+                Icon(
+                  mt.Icons.arrow_drop_down_outlined,
+                  size: 18,
+                  color: widget.hover
+                      ? kActiveColor
+                      : widget.active
+                      ? kWhiteColor
+                      : kInactiveColor,
+                ),
+                const SizedBox(width: 0),
+              ],
+            ),
           ),
         ),
       ),

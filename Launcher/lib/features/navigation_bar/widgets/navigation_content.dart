@@ -1,3 +1,4 @@
+import 'package:kyber_launcher/features/server_browser/widgets/server_info_box/download_progress.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -34,7 +35,7 @@ class NavigationContent extends StatelessWidget {
             Expanded(
               child: Padding(padding: .only(left: 16), child: kl.TitleBar()),
             ),
-            Expanded(child: ActionBar()),
+            ActionBar(),
           ],
         ),
       ),
@@ -78,9 +79,12 @@ class _RoutedContent extends StatelessWidget {
         children: [
           Positioned.fill(
             top: 70,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: child,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const ServerDownloadProgress(),
+                Expanded(child: child),
+              ],
             ),
           ),
           Positioned.fill(
