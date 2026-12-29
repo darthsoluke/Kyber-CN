@@ -71,6 +71,8 @@ class SakuraHostPlan {
     List<SakuraFrpTunnel> available,
     List<int> ids,
   ) {
+    if (ids.length != tunnels.length || ids.toSet().length != ids.length)
+      return null;
     final ports = <int>[];
     for (final (index, spec) in tunnels.indexed) {
       final t = match(spec, available);

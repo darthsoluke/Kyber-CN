@@ -52,7 +52,7 @@ void Client::HandleClientServerJoin(NetworkCreatePlayerMessage* message)
 
     if (!g_program->m_server->m_onlineMode)
     {
-        const auto name = PlatformUtils::GetEnv("KYBER_LAN_PLAYER_NAME", "");
+        const auto name = PlatformUtils::GetEnv("KYBER_LAN_PLAYER_NAME", PlatformUtils::GetEnv("EALaunchEAID", ""));
         if (!name.empty() && name.size() < sizeof(OnlineId::m_id) && name.find_first_of("\r\n") == std::string::npos)
         {
             message->playerName = StringUtils::CopyWithArena(name);
@@ -67,7 +67,6 @@ void Client::HandleClientServerJoin(NetworkCreatePlayerMessage* message)
     message->isSpectator = m_spectator;
 
     KYBER_LOG(Info, "[Client] Joining game with authentication");
-    KYBER_LOG(Debug, "[Client] Joining game as '" << message->playerName << "'");
 
     AttemptJoinVoip();
 }

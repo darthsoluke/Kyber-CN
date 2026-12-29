@@ -249,7 +249,10 @@ class DirectModSyncService {
     final key =
         'mod-digest-${crypto.sha256.convert(utf8.encode(p.normalize(file.absolute.path)))}';
     final modified = stat.modified.microsecondsSinceEpoch;
-    final cached = box.get(key) as List?;
+    final raw = box.get(key);
+    final cached = raw is List && raw.length == 3 && raw[2] is String
+        ? raw
+        : null;
     if (!forceRehash &&
         cached != null &&
         cached[0] == stat.size &&

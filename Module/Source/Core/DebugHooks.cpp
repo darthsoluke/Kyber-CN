@@ -14,6 +14,7 @@
 
 #include <processthreadsapi.h>
 #include <functional>
+#include <unordered_map>
 
 #define OFFSET_MOUNTSUPERBUNDLES HOOK_OFFSET(0x1401FEFC0)
 #define OFFSET_SUPERBUNDLEMANAGER_PARSEMANIFEST HOOK_OFFSET(0x14024A260)
@@ -46,9 +47,11 @@ void HeartbeatMonitorBeatHk(const char* name)
 {
     static const auto trampoline = HookManager::Call(HeartbeatMonitorBeatHk);
 
-    s_heartbeatMutex.lock();
-    s_heartbeatLastThreadIds[name] = GetCurrentThreadId();
-    s_heartbeatMutex.unlock();
+    if (name)
+    {
+        std::lock_guard lock(s_heartbeatMutex);
+        s_heartbeatLastThreadIds[name] = GetCurrentThreadId();
+    }
 
     trampoline(name);
 }
@@ -56,31 +59,47 @@ void HeartbeatMonitorBeatHk(const char* name)
 void DebugContextDataPushContextData(void* inst, const char* dataKey, const char* dataValue)
 {
     static const auto trampoline = HookManager::Call(DebugContextDataPushContextData);
+    if (!dataKey || !dataValue) return trampoline(inst, dataKey, dataValue);
     KYBER_LOG(Debug, "[" << dataKey << "] " << dataValue);
 
-    Sentry::s_debugContextData[dataKey] = dataValue;
+    {
+        std::lock_guard<std::mutex> lock(Sentry::s_debugContextDataMutex);
+        Sentry::s_debugContextData[dataKey] = dataValue;
+    }
 
-    if (std::string(dataKey).find("turbo.buffer") != std::string::npos)
+    if (strstr(dataKey, "turbo.buffer"))
     {
         KYBER_LOG(Debug, "[Turbo Debugger Trip] [" << dataKey << "] " << dataValue);
     }
 
-    if (std::string(dataKey) == "HeartbeatData")
+    if (strcmp(dataKey, "HeartbeatData") == 0)
     {
-        nlohmann::json json = nlohmann::json::parse(dataValue);
-        std::string timer = json["StalledTimer"].get<std::string>();
-        KYBER_LOG(Warning, "Stall detected, last thread id for '" << timer << "': " << s_heartbeatLastThreadIds[timer]);
-
-        KYBER_LOG(Warning, "All thread IDs:");
-        for (const auto& [name, id] : s_heartbeatLastThreadIds)
+        const auto json = nlohmann::json::parse(dataValue, nullptr, false);
+        const auto stalled = json.find("StalledTimer");
+        if (stalled == json.end() || !stalled->is_string()) return trampoline(inst, dataKey, dataValue);
+        const auto& timer = stalled->get_ref<const std::string&>();
         {
-            KYBER_LOG(Warning, " " << name << ": " << id);
+            std::lock_guard<std::mutex> lock(s_heartbeatMutex);
+            const auto found = s_heartbeatLastThreadIds.find(timer);
+            if (found != s_heartbeatLastThreadIds.end())
+            {
+                KYBER_LOG(Warning, "Stall detected, last thread id for '" << timer << "': " << found->second);
+            }
+
+            KYBER_LOG(Warning, "All thread IDs:");
+            for (const auto& [name, id] : s_heartbeatLastThreadIds)
+            {
+                KYBER_LOG(Warning, " " << name << ": " << id);
+            }
         }
 
         KYBER_LOG(Info, "Dumping debug context:");
-        for (const auto& [key, value] : Sentry::s_debugContextData)
         {
-            KYBER_LOG(Info, " " << key.c_str() << ": " << value.c_str());
+            std::lock_guard<std::mutex> lock(Sentry::s_debugContextDataMutex);
+            for (const auto& [key, value] : Sentry::s_debugContextData)
+            {
+                KYBER_LOG(Info, " " << key.c_str() << ": " << value.c_str());
+            }
         }
     }
 
@@ -94,7 +113,7 @@ void DebugContextDataPushContextDataInt(void* inst, const char* dataKey, int dat
     static const auto trampoline = HookManager::Call(DebugContextDataPushContextDataInt);
 
     // There are constant messages for MemAvailPhysMB, MemAvailVirtualMB, and MemAvailPageFileMB
-    if (strstr(dataKey, "MemAvail") == nullptr)
+    if (dataKey && strstr(dataKey, "MemAvail") == nullptr)
     {
         KYBER_LOG(Debug, "[" << dataKey << "] " << dataValue);
     }
@@ -102,7 +121,9 @@ void DebugContextDataPushContextDataInt(void* inst, const char* dataKey, int dat
     return trampoline(inst, dataKey, dataValue);
 }
 
-std::map<void*, std::string> s_vfsBufferPaths;
+static std::mutex s_vfsBufferPathsMutex;
+static std::unordered_map<void*, std::string> s_vfsBufferPaths;
+static constexpr size_t kMaxTrackedVfsBuffers = 4096;
 
 void* Win32FileSystemCtorHk(void* inst, const char* basePath)
 {
@@ -122,15 +143,25 @@ void* VirtualFileSystemCreateBufferHk(void* inst, unsigned bufferFlags, const ch
 {
     static const auto trampoline = HookManager::Call(VirtualFileSystemCreateBufferHk);
     KYBER_LOG(Debug,
-        "[VFS] Creating buffer for " << pathName << " (Flags: " << bufferFlags << ", Return: " << std::hex << _ReturnAddress() << ")");
+        "[VFS] Creating buffer for " << (pathName ? pathName : "") << " (Flags: " << bufferFlags << ", Return: " << std::hex
+                                     << _ReturnAddress() << ")");
 
     void* result = trampoline(inst, bufferFlags, pathName);
     if (result == nullptr)
     {
-        KYBER_LOG(Trace, "Failed to open '" << pathName << "'!");
+        KYBER_LOG(Trace, "Failed to open '" << (pathName ? pathName : "") << "'!");
+        return nullptr;
     }
 
-    s_vfsBufferPaths[result] = pathName;
+    if (pathName != nullptr)
+    {
+        std::lock_guard<std::mutex> lock(s_vfsBufferPathsMutex);
+        if (s_vfsBufferPaths.size() >= kMaxTrackedVfsBuffers)
+        {
+            s_vfsBufferPaths.clear();
+        }
+        s_vfsBufferPaths[result] = pathName;
+    }
     return result;
 }
 
@@ -141,10 +172,20 @@ uint64_t Win32BufferReadExHk(void* inst, void* destination, int64_t byteCount)
     uint64_t result = trampoline(inst, destination, byteCount);
     if (result != 0)
     {
-        auto it = s_vfsBufferPaths.find(inst);
-        if (it != s_vfsBufferPaths.end())
+        std::string path;
+        bool found = false;
         {
-            KYBER_LOG(Error, "Failed to read " << byteCount << " bytes from Win32Buffer(" << it->second << ")!");
+            std::lock_guard<std::mutex> lock(s_vfsBufferPathsMutex);
+            auto it = s_vfsBufferPaths.find(inst);
+            if (it != s_vfsBufferPaths.end())
+            {
+                path = it->second;
+                found = true;
+            }
+        }
+        if (found)
+        {
+            KYBER_LOG(Error, "Failed to read " << byteCount << " bytes from Win32Buffer(" << path << ")!");
         }
         else
         {

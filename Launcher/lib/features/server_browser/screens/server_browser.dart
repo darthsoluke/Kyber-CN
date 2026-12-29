@@ -311,16 +311,16 @@ class _HeaderBar extends StatelessWidget {
               ),
               SizedBox(width: compact ? 10 : 15),
               if (!lanOnly && sourceIndex == 0) ...[
-                const Expanded(
-                  flex: 2,
-                  child: _FilterDropdown(),
-                ),
-                SizedBox(width: compact ? 10 : 15),
                 _CompactBrowserAction(
                   label: l10n.text('common.refresh'),
                   icon: mt.Icons.refresh_rounded,
                   onPressed: () =>
                       context.read<ServerListCubit>().loadServers(),
+                ),
+                SizedBox(width: compact ? 10 : 15),
+                const Expanded(
+                  flex: 2,
+                  child: _FilterDropdown(),
                 ),
                 const SizedBox(width: 10),
                 _OnlinePagination(compact: compact),
@@ -417,17 +417,6 @@ class _LanControls extends StatelessWidget {
     final l10n = context.l10n;
     return Row(
       children: [
-        Expanded(
-          child: KyberInput(
-            placeholder: l10n.text('serverBrowser.searchLanPlaceholder'),
-            onChanged: context.read<LanServerListCubit>().setQuery,
-            onFieldSubmitted: (address) {
-              if (address.trim().isNotEmpty)
-                openDirectConnect(context, address: address.trim());
-            },
-          ),
-        ),
-        SizedBox(width: compact ? 8 : 10),
         if (compact)
           _CompactBrowserAction(
             label: l10n.text('common.refresh'),
@@ -439,6 +428,17 @@ class _LanControls extends StatelessWidget {
             text: l10n.text('common.refresh'),
             onPressed: () => context.read<LanServerListCubit>().loadServers(),
           ),
+        SizedBox(width: compact ? 8 : 10),
+        Expanded(
+          child: KyberInput(
+            placeholder: l10n.text('serverBrowser.searchLanPlaceholder'),
+            onChanged: context.read<LanServerListCubit>().setQuery,
+            onFieldSubmitted: (address) {
+              if (address.trim().isNotEmpty)
+                openDirectConnect(context, address: address.trim());
+            },
+          ),
+        ),
         SizedBox(width: compact ? 8 : 10),
         if (compact)
           _CompactBrowserAction(

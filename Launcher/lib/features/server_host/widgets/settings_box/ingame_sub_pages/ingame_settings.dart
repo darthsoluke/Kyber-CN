@@ -91,18 +91,22 @@ class IngameSettings extends StatelessWidget {
         KyberTableItem.custom(
           title: l10n.text('host.ingame.botsTeam1'),
           builder: (hovered) {
+            final maxBots = context.select(
+              (ModerationCubit c) => c.maxBotsPerTeam,
+            );
             return FormBuilderField<int>(
               name: 'botsTeam1',
               initialValue: 0,
               builder: (field) {
                 return KyberTableSlider(
                   min: 0,
-                  max: 32,
-                  value: field.value!,
+                  max: maxBots.clamp(1, 32),
+                  value: field.value!.clamp(0, maxBots),
                   hover: hovered,
                   onChanged: (value) {
-                    field.didChange(value);
-                    context.read<ModerationCubit>().setBotCount(1, value);
+                    final clamped = value.clamp(0, maxBots);
+                    field.didChange(clamped);
+                    context.read<ModerationCubit>().setBotCount(1, clamped);
                   },
                 );
               },
@@ -112,18 +116,22 @@ class IngameSettings extends StatelessWidget {
         KyberTableItem.custom(
           title: l10n.text('host.ingame.botsTeam2'),
           builder: (hovered) {
+            final maxBots = context.select(
+              (ModerationCubit c) => c.maxBotsPerTeam,
+            );
             return FormBuilderField<int>(
               name: 'botsTeam2',
               initialValue: 0,
               builder: (field) {
                 return KyberTableSlider(
                   min: 0,
-                  max: 32,
-                  value: field.value!,
+                  max: maxBots.clamp(1, 32),
+                  value: field.value!.clamp(0, maxBots),
                   hover: hovered,
                   onChanged: (value) {
-                    field.didChange(value);
-                    context.read<ModerationCubit>().setBotCount(2, value);
+                    final clamped = value.clamp(0, maxBots);
+                    field.didChange(clamped);
+                    context.read<ModerationCubit>().setBotCount(2, clamped);
                   },
                 );
               },

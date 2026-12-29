@@ -98,12 +98,38 @@ void main() {
       expect(room.command, isNull);
       room.swapTeam(room.state.players.first);
       expect(room.command, '/Kyber.SetTeamById 1 2 4');
+      // Rapid duplicate swap for the same player & target team is coalesced/throttled.
+      room.swapTeam(room.state.players.first);
+      expect(room.commands, hasLength(1));
       room.swapTeam(room.state.players.last);
       expect(room.command, '/Kyber.SetTeamById 2 1 5');
       room.swapAllTeams();
       expect(room.command, '/Kyber.FullTeamSwap');
+      // Immediate second bulk swap is throttled.
+      room.shuffleTeams();
+      expect(room.commands, hasLength(3));
     },
   );
+
+  testWidgets('bot counts are clamped to room maxPlayerCount per team', (
+    tester,
+  ) async {
+    final room = _Room();
+    addTearDown(room.close);
+    room.emit(
+      room.state.copyWith(
+        server: Server(id: 'direct:127.0.0.1:26100', maxPlayerCount: 20),
+      ),
+    );
+    expect(room.maxBotsPerTeam, 10);
+    room.setBotCount(1, 25);
+    room.setBotCount(2, 10);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(room.commands, [
+      '/AutoPlayers.ForceFillGameplayBotsTeam1 10',
+      '/AutoPlayers.ForceFillGameplayBotsTeam2 10',
+    ]);
+  });
 
   testWidgets(
     'dedicated team lists and session roles fit a narrow panel without online services',

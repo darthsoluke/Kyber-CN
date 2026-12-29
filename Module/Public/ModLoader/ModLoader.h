@@ -19,6 +19,7 @@
 
 #include <string>
 #include <set>
+#include <mutex>
 
 namespace eastl
 {
@@ -138,6 +139,7 @@ public:
     eastl::unordered_map<uint32_t, CustomAssetHandler*> m_handlers;
     eastl::unordered_map<uint32_t, eastl::string> m_dupedHandlerSources;
 
+    mutable std::mutex m_stateMutex;
     std::vector<ContainerCreationInfo> m_deferredContainerCreationQueue;
 
     std::set<uint32_t> m_addedBundles;

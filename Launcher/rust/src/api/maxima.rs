@@ -71,6 +71,7 @@ lazy_static! {
     static ref MANUAL_LOGIN_PATTERN: Regex = Regex::new(r"^(.*):(.*)$").unwrap();
 }
 static MAXIMA: OnceLock<LockedMaxima> = OnceLock::new();
+static OAUTH_LOGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static RPC_CONNECTED: AtomicBool = AtomicBool::new(false);
 const MAXIMA_SERVICE_SETUP_TIMEOUT_SECONDS: u64 = 30;
 
@@ -404,9 +405,9 @@ pub async fn start_game(
     };
 
     // TODO: re-enable cloud-saves (@headassbtw please fix)
-    let game_path_override = crate::compatibility::executable(
-        &maxima_arc, &game_slug, &launch_mode, game_path_override,
-    ).await?;
+    let game_path_override =
+        crate::compatibility::executable(&maxima_arc, &game_slug, &launch_mode, game_path_override)
+            .await?;
 
     launch::start_game(
         maxima_arc.clone(),
@@ -664,19 +665,32 @@ pub async fn is_logged_in() -> bool {
 /// Direct persona:password login is intentionally disabled because this Maxima
 /// build does not implement manual EA password login.
 pub async fn login_flow(login_override: Option<String>) -> anyhow::Result<ServicePlayer> {
-    let y = maxima().lock().await;
-    {
-        let mut auth_storage = y.auth_storage().lock().await;
-        let logged_in = auth_storage.logged_in().await?;
-        if !logged_in || login_override.is_some() {
-            info!("Logging in...");
-            let token_res = login(login_override).await?;
-            auth_storage.add_account(&token_res).await?;
-        }
+    let auth_storage_arc = {
+        let y = maxima().lock().await;
+        y.auth_storage().clone()
+    };
+
+    // Serialize OAuth callbacks without holding Maxima or the storage lock in the browser.
+    let _login_guard = OAUTH_LOGIN_LOCK.lock().await;
+    let needs_login =
+        login_override.is_some() || !auth_storage_arc.lock().await.logged_in().await?;
+    if needs_login {
+        let token_res = login(login_override).await?;
+        auth_storage_arc
+            .lock()
+            .await
+            .add_account(&token_res)
+            .await?;
     }
 
+    // A different process may have changed the selected account on disk.
+    let y = maxima().lock().await;
+    y.clear_user_cache();
     let local_user = y.local_user().await?;
-    let user = local_user.player().as_ref().unwrap();
+    let user = local_user
+        .player()
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("EA account has no player profile"))?;
 
     Ok(convert_service_player(&user))
 }
@@ -731,11 +745,7 @@ async fn start_service_with_timeout() -> anyhow::Result<()> {
 
 #[cfg(windows)]
 pub async fn check_service() -> anyhow::Result<()> {
-    if !is_service_running()? {
-        start_service_with_timeout().await?;
-    }
-
-    Ok(())
+    native_setup().await
 }
 
 #[cfg(not(windows))]

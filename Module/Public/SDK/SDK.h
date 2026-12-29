@@ -642,6 +642,9 @@ public:
     KB_DECLARE_GAMEMEMBERFUNC(0x146888E10, ServerConnection*, GetConnectionForPlayer, (player), const class ServerPlayer* player)
     KB_DECLARE_GAMEMEMBERFUNC(0x146892CC0, void, SendMessage, (message), class Message* message)
     KB_DECLARE_GAMEMEMBERFUNC(0x140BF03E0, void, ForceDisconnectAll, (message), class Message* message)
+
+    char pad_0000[0x45A8];
+    eastl::vector<ServerConnection*> m_connections;
 };
 
 class ServerGameContext
@@ -851,8 +854,9 @@ class OnlineId
 {
 public:
     uint64_t m_nativeData; // 0x0000
-    char m_id[16];         // 0x0008
-}; // Size: 0x0018
+    char m_id[17];         // 0x0008
+};
+static_assert(sizeof(OnlineId) == 0x20);
 
 class ClientPlayer
 {
@@ -869,7 +873,7 @@ public:
     int32_t m_teamId;  // 0x0058
     char pad[4];
     OnlineId m_onlineId;
-    char pad_005C[392];                               // 0x005C
+    char pad_0080[384];                               // 0x0080
     class AttachedControllable* attachedControllable; // 0x0200
     char pad_0208[8];                                 // 0x0208
 
@@ -1346,7 +1350,7 @@ public:
     int32_t m_teamId;  // 0x0058
     char pad_005C[4];  // 0x005C
     OnlineId m_onlineId;
-    char pad_0078[72];  // 0x0078
+    char pad_0080[64];  // 0x0080
     bool m_isSpectator; // 0x00C0
 
     void SendChatMessage(ChatChannel channel, const char* message) const;

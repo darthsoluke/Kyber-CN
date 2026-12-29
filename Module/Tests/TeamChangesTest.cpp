@@ -63,4 +63,66 @@ int main()
     queue.Submit({TeamAction::Swap});
     queue.Process(snapshot, apply);
     assert(moves.empty());
+
+    // Safe deferred switching: spawned players must despawn before SetTeam runs.
+    moves.clear();
+    std::vector<uint64_t> despawns;
+    roster = {{10, 1, 21, 0, "alive", true}, {20, 2, 22, 1, "dead", false}};
+    assert(queue.Submit({TeamAction::Swap}));
+    queue.ProcessSafe(
+        snapshot,
+        [&](const TeamMember& m) { despawns.push_back(m.id); },
+        [&](const TeamMember& m, int team) {
+            moves.emplace_back(m.id, team);
+            for (auto& r : roster) if (r.id == m.id && r.session == m.session) r.team = team;
+        },
+        1, 5, 2);
+    // Tick 1: unspawned player 20 switches immediately; spawned player 10 is despawned only.
+    assert(moves.size() == 1 && moves.front().first == 20 && moves.front().second == 1);
+    assert(despawns.size() == 1 && despawns.front() == 10);
+
+    // Tick 2: player 10 is still spawned -> no SetTeam yet, no duplicate despawn before retry interval.
+    queue.ProcessSafe(
+        snapshot,
+        [&](const TeamMember& m) { despawns.push_back(m.id); },
+        apply,
+        1, 5, 2);
+    assert(moves.size() == 1 && despawns.size() == 1);
+
+    // Tick 3: player 10 finishes despawning -> SetTeam executes cleanly.
+    roster[0].spawned = false;
+    queue.ProcessSafe(
+        snapshot,
+        [&](const TeamMember& m) { despawns.push_back(m.id); },
+        [&](const TeamMember& m, int team) {
+            moves.emplace_back(m.id, team);
+            roster[0].team = team;
+        },
+        1, 5, 2);
+    assert(moves.size() == 2 && moves.back().first == 10 && moves.back().second == 2);
+
+    // Level boundary clears any deferred switch so it never fires on the next map.
+    moves.clear();
+    despawns.clear();
+    roster = {{10, 1, 30, 0, "alive", true}};
+    assert(queue.Submit({TeamAction::ById, 10, 2, 30}));
+    queue.ProcessSafe(snapshot, [&](const TeamMember& m) { despawns.push_back(m.id); }, apply, 1, 5, 2);
+    assert(despawns.size() == 1 && moves.empty());
+    queue.SetReady(false);
+    queue.SetReady(true);
+    roster[0].spawned = false;
+    queue.ProcessSafe(snapshot, [&](const TeamMember& m) { despawns.push_back(m.id); }, apply, 1, 5, 2);
+    assert(moves.empty());
+
+    // A player stuck spawned past maxWaitTicks is dropped rather than unsafely switched.
+    roster = {{10, 1, 31, 0, "stuck", true}};
+    assert(queue.Submit({TeamAction::ById, 10, 2, 31}));
+    for (int t = 0; t < 4; ++t)
+    {
+        queue.ProcessSafe(snapshot, [&](const TeamMember& m) { despawns.push_back(m.id); }, apply, 1, 3, 2);
+    }
+    assert(moves.empty());
+    roster[0].spawned = false;
+    queue.ProcessSafe(snapshot, [&](const TeamMember& m) { despawns.push_back(m.id); }, apply, 1, 3, 2);
+    assert(moves.empty());
 }

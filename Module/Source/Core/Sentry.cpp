@@ -15,6 +15,7 @@
 namespace Kyber
 {
 Sentry::DebugContextData Sentry::s_debugContextData;
+std::mutex Sentry::s_debugContextDataMutex;
 
 class MiniDumpInfo
 {
@@ -186,16 +187,22 @@ void WriteMiniDumpHk(MiniDumpInfo* params)
 
     KYBER_LOG(Info, "Redirecting crash to Sentry");
 
-    for (const auto& [key, value] : Sentry::s_debugContextData)
     {
-        if (key == "ModuleInfo" || key == "MachineUniqueId")
+        std::unique_lock<std::mutex> lock(Sentry::s_debugContextDataMutex, std::try_to_lock);
+        if (lock.owns_lock())
         {
-            continue;
-        }
+            for (const auto& [key, value] : Sentry::s_debugContextData)
+            {
+                if (key == "ModuleInfo" || key == "MachineUniqueId")
+                {
+                    continue;
+                }
 
-        eastl::string sanitizedValue = value.substr(0, 200);
-        sanitizedValue.erase(eastl::remove(sanitizedValue.begin(), sanitizedValue.end(), '\n'), sanitizedValue.end());
-        sentry_set_tag(key.c_str(), sanitizedValue.c_str());
+                eastl::string sanitizedValue = value.substr(0, 200);
+                sanitizedValue.erase(eastl::remove(sanitizedValue.begin(), sanitizedValue.end(), '\n'), sanitizedValue.end());
+                sentry_set_tag(key.c_str(), sanitizedValue.c_str());
+            }
+        }
     }
 
     sentry_ucontext_t uctx;

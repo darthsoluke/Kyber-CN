@@ -17,9 +17,15 @@ class _CollectionIconState extends State<CollectionIcon> {
 
   @override
   void initState() {
-    final sortedMods = widget.collection.getLocalMods()
-      ..sort((a, b) => b?.size.compareTo(a?.size ?? 0) ?? -1);
-    largestMod = sortedMods.firstOrNull;
+    largestMod = null;
+    if (widget.collection.icon == null) {
+      for (final mod
+          in widget.collection.getLocalMods().whereType<FrostyMod>()) {
+        if (mod.icon != null && mod.size > (largestMod?.size ?? -1)) {
+          largestMod = mod;
+        }
+      }
+    }
     super.initState();
   }
 

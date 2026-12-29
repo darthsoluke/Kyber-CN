@@ -62,17 +62,17 @@ pub async fn compress_tar(
     for (i, file_path) in file_paths.iter().enumerate() {
         info!("Compressing file: {}", file_path);
         let path = Path::new(file_path);
-        let name = path.file_name().unwrap().to_str().unwrap();
+        let name = path
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("Missing Mod filename"))?;
 
-        info!("Adding file: {}", name);
+        info!("Adding file: {:?}", name);
         let mut f = File::open(path)?;
 
         tar_builder.append_file(name, &mut f)?;
-        info!("File added: {}", name);
+        info!("File added: {:?}", name);
 
-        progress_stream
-            .add((i as i32, file_paths.len() as i32))
-            .unwrap();
+        let _ = progress_stream.add(((i + 1) as i32, file_paths.len() as i32));
     }
 
     tar_builder.finish()?;

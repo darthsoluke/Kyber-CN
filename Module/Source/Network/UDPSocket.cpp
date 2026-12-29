@@ -17,7 +17,7 @@
 
 namespace Kyber
 {
-static uint8_t s_proxifyBuffer[3072];
+static thread_local uint8_t s_proxifyBuffer[3072];
 
 std::string DirectionToString(ProtocolDirection direction)
 {
@@ -78,25 +78,17 @@ bool UDPSocket::Send(uint8_t* buffer, int bufferSize, unsigned int flags)
     // KYBER_LOG(Info, "[" << DirectionToString(m_direction) << "] Sending " << bufferSize << " bytes to "
     //                     << inet_ntoa(((sockaddr_in*)addr)->sin_addr) << ":" << ntohs(((sockaddr_in*)addr)->sin_port));
 
-    const char* ip = nullptr;
-    if (m_info.isProxied || (m_direction == ProtocolDirection::Clientbound && (ip = inet_ntoa(((sockaddr_in*)addr)->sin_addr)) &&
-                                strncmp(ip, "0.1.1.", 6) == 0))
+    if (!buffer || bufferSize <= 0) return false;
+    const uint32_t host = ntohl(reinterpret_cast<sockaddr_in*>(addr)->sin_addr.s_addr);
+    const bool proxyPeer = m_direction == ProtocolDirection::Clientbound && (host >> 8) == 0x000101;
+    if (m_info.isProxied || proxyPeer)
     {
-        int proxyIndex = 0;
-
-        bool proxify = m_direction == ProtocolDirection::Clientbound;
-        if (proxify)
+        const size_t proxyIndex = proxyPeer ? (host & 0xff) : 0;
+        if (proxyIndex >= m_sockets.size()) return false;
+        if (m_direction == ProtocolDirection::Clientbound)
         {
+            if (!proxyPeer || bufferSize > static_cast<int>(sizeof(s_proxifyBuffer)) - 2) return false;
             buffer = ProxifyBuffer(buffer, bufferSize, addr);
-
-            const char* finalSection = ip + 6;
-            proxyIndex = atoi(finalSection);
-
-            if (proxyIndex < 0 || proxyIndex >= m_sockets.size())
-            {
-                KYBER_LOG(Error, "Invalid proxy index: " << proxyIndex);
-                return false;
-            }
         }
 
         bool success = m_sockets[proxyIndex].Send(buffer, bufferSize);
@@ -134,6 +126,7 @@ bool UDPSocket::Send(uint8_t* buffer, int bufferSize, unsigned int flags)
 
 int UDPSocket::ReceiveFrom(uint8_t* buffer, int bufferSize)
 {
+    if (!buffer || bufferSize <= 0) return -1;
     int addressSize = sizeof(sockaddr_in);
     sockaddr_in addr = *(sockaddr_in*)m_peerAddress.Data();
 
@@ -172,6 +165,7 @@ int UDPSocket::ReceiveFrom(uint8_t* buffer, int bufferSize)
 
     if (proxyId != -1 && m_direction == ProtocolDirection::Clientbound)
     {
+        if (recvSize < 2) return -1;
         addr.sin_family = AF_INET;
         addr.sin_addr.s_addr = inet_addr(("0.1.1." + std::to_string(proxyId)).c_str());
         addr.sin_port = buffer[0] << 8 | buffer[1];
@@ -217,8 +211,9 @@ bool UDPSocket::Listen(const SocketAddr& address, bool blocking)
 
     if (bind(m_socketHandle, (sockaddr*)addr, sizeof(sockaddr_in)) != 0)
     {
+        const int error = WSAGetLastError();
         Close();
-        KYBER_LOG(Error, "Failed to bind socket (" << WSAGetLastError() << ")");
+        KYBER_LOG(Error, "Failed to bind socket (" << error << ")");
         return false;
     }
 
@@ -323,7 +318,7 @@ bool UDPSocket::SetBroadcast(uint16_t port)
 
 bool UDPSocket::BlockingMode() const
 {
-    return false;
+    return m_blockingMode;
 }
 
 intptr_t UDPSocket::NativeSocket() const

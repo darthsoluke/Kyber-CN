@@ -21,13 +21,17 @@ DataContainer* findDataContainer(void* domain, const EbxImportReference& ref, co
     }
 
     DatabasePartition* partition = RuntimeDatabaseDomain_findPartitionFromGuidIncludingImports(domain, ref.partitionGuid);
-    if (partition == nullptr)
+    if (partition == nullptr && g_modLoader != nullptr)
     {
-        auto& vec = g_modLoader->m_domainLoadedPartitions[domain];
-        auto it = vec.find(ref.partitionGuid);
-        if (it != vec.end())
+        std::lock_guard<std::mutex> lock(g_modLoader->m_stateMutex);
+        auto domainIt = g_modLoader->m_domainLoadedPartitions.find(domain);
+        if (domainIt != g_modLoader->m_domainLoadedPartitions.end())
         {
-            partition = it->second;
+            auto it = domainIt->second.find(ref.partitionGuid);
+            if (it != domainIt->second.end())
+            {
+                partition = it->second;
+            }
         }
     }
     

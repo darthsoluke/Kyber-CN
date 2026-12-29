@@ -19,16 +19,34 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 class ModerationCubit extends Cubit<ModerationServerState> {
   ModerationCubit() : super(const ModerationServerState());
 
+  static const _teamSwapCooldown = Duration(milliseconds: 1500);
   final _botTimers = <int, Timer>{};
+  final _playerSwapCooldowns = <String, DateTime>{};
+  DateTime? _bulkSwapCooldownUntil;
+
+  int get maxBotsPerTeam {
+    final maxPlayers = state.server?.maxPlayerCount ?? 0;
+    if (maxPlayers > 0) {
+      return ((maxPlayers + 1) ~/ 2).clamp(0, 32);
+    }
+    try {
+      final configured = Preferences.hostServer.maxPlayers;
+      if (configured > 0) {
+        return ((configured + 1) ~/ 2).clamp(0, 32);
+      }
+    } catch (_) {}
+    return 32;
+  }
 
   void setBotCount(int team, int count) {
     if ((team != 1 && team != 2) || count < 0 || count > 32) return;
+    final clamped = count.clamp(0, maxBotsPerTeam);
     final generation = _controlGeneration;
     _botTimers[team]?.cancel();
     _botTimers[team] = Timer(const Duration(milliseconds: 300), () {
       _botTimers.remove(team);
       if (isClosed || generation != _controlGeneration) return;
-      sendCommand('/AutoPlayers.ForceFillGameplayBotsTeam$team $count');
+      sendCommand('/AutoPlayers.ForceFillGameplayBotsTeam$team $clamped');
     });
   }
 
@@ -209,6 +227,11 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   void swapTeam(ServerPlayer player) {
     if (player.teamId != 1 && player.teamId != 2) return;
     final team = 3 - player.teamId;
+    final now = DateTime.now();
+    final key = '${player.id}:${player.localSession}:$team';
+    final cooldownUntil = _playerSwapCooldowns[key];
+    if (cooldownUntil != null && now.isBefore(cooldownUntil)) return;
+    _playerSwapCooldowns[key] = now.add(_teamSwapCooldown);
     final session = state.localControl && player.localSession != 0
         ? ' ${player.localSession}'
         : '';
@@ -216,10 +239,22 @@ class ModerationCubit extends Cubit<ModerationServerState> {
   }
 
   void shuffleTeams() {
+    final now = DateTime.now();
+    if (_bulkSwapCooldownUntil != null &&
+        now.isBefore(_bulkSwapCooldownUntil!)) {
+      return;
+    }
+    _bulkSwapCooldownUntil = now.add(_teamSwapCooldown);
     sendCommand('/Kyber.ShuffleTeams');
   }
 
   void swapAllTeams() {
+    final now = DateTime.now();
+    if (_bulkSwapCooldownUntil != null &&
+        now.isBefore(_bulkSwapCooldownUntil!)) {
+      return;
+    }
+    _bulkSwapCooldownUntil = now.add(_teamSwapCooldown);
     sendCommand('/Kyber.FullTeamSwap');
   }
 
@@ -321,6 +356,8 @@ class ModerationCubit extends Cubit<ModerationServerState> {
       timer.cancel();
     }
     _botTimers.clear();
+    _playerSwapCooldowns.clear();
+    _bulkSwapCooldownUntil = null;
     _logger.info('Unloading server');
 
     unawaited(_channel?.sink.close());

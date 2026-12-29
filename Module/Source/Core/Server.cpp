@@ -742,6 +742,35 @@ static bool IsTeamPlayer(ServerPlayer* player)
            (player->m_teamId == 1 || player->m_teamId == 2);
 }
 
+static bool IsPlayerSpawned(ServerPlayer* player)
+{
+    if (!player) return false;
+    ServerGamePlayerExtent* extent = player->GetServerGamePlayerExtent();
+    if (!extent) return false;
+    return extent->IsInVehicle() || extent->GetVehicle() != nullptr || extent->GetCharacter() != nullptr;
+}
+
+static void DespawnPlayerForTeamSwitch(ServerPlayer* player)
+{
+    if (!player) return;
+    ServerGamePlayerExtent* extent = player->GetServerGamePlayerExtent();
+    if (!extent) return;
+    if (extent->IsInVehicle() || extent->GetVehicle() != nullptr)
+    {
+        extent->LeaveVehicle(true, false);
+    }
+    if (ServerCharacterEntity* character = player->GetCharacterEntity())
+    {
+        if (HealthComponent* health = character->GetHealthComponent())
+        {
+            if (health->GetHealth() > 0.0f)
+            {
+                health->SetHealth(0.0f);
+            }
+        }
+    }
+}
+
 static void ProcessTeamChanges(Server* server)
 {
     const auto ready = [server] {
@@ -749,7 +778,19 @@ static void ProcessTeamChanges(Server* server)
     };
     if (!ready()) return;
 
-    roomControl.teams.Process([&] {
+    auto resolveTarget = [&](const TeamMember& member) -> ServerPlayer* {
+        if (!ready()) return nullptr;
+        ServerPlayer* target = nullptr;
+        for (auto* player : server->m_playerManager->m_players)
+        {
+            if (!IsTeamPlayer(player) || player->m_onlineId.m_nativeData != member.id) continue;
+            if (target || player->m_teamId != member.team || localModeration.Observe(player).id != member.session) return nullptr;
+            target = player;
+        }
+        return target;
+    };
+
+    roomControl.teams.ProcessSafe([&] {
         std::vector<TeamMember> members;
         const auto& players = server->m_playerManager->m_players;
         for (size_t index = 0; index < players.size(); ++index)
@@ -757,20 +798,19 @@ static void ProcessTeamChanges(Server* server)
             auto* player = players[index];
             if (!IsTeamPlayer(player)) continue;
             members.push_back({ player->m_onlineId.m_nativeData, player->m_teamId,
-                localModeration.Observe(player).id, index, player->m_name ? player->m_name : "" });
+                localModeration.Observe(player).id, index, player->m_name ? player->m_name : "",
+                IsPlayerSpawned(player) });
         }
         return members;
+    }, [&](const TeamMember& member) {
+        ServerPlayer* target = resolveTarget(member);
+        if (!target || !IsPlayerSpawned(target)) return;
+        KYBER_LOG(Info, "[Teams] Despawning session " << member.session << " before switching from " << member.team);
+        DespawnPlayerForTeamSwitch(target);
     }, [&](const TeamMember& member, int team) {
-        if (!ready()) return;
         // Resolve again after every switch: SetTeam can reorder or remove players.
-        ServerPlayer* target = nullptr;
-        for (auto* player : server->m_playerManager->m_players)
-        {
-            if (!IsTeamPlayer(player) || player->m_onlineId.m_nativeData != member.id) continue;
-            if (target || player->m_teamId != member.team || localModeration.Observe(player).id != member.session) return;
-            target = player;
-        }
-        if (!target) return;
+        ServerPlayer* target = resolveTarget(member);
+        if (!target || IsPlayerSpawned(target)) return;
         KYBER_LOG(Info, "[Teams] Switching session " << member.session << " from " << member.team << " to " << team);
         target->SetTeam(team);
     });
@@ -810,7 +850,31 @@ static void ExecuteRoomCommand(Server* server, const RoomCommand& command)
     else
     {
         // Native settings and level-provided triggers are owned by Frostbite.
-        const auto text = command.args.empty() ? command.originalName : command.originalName + " " + command.args;
+        std::string text;
+        if ((name == "autoplayers.forcefillgameplaybotsteam1" || name == "autoplayers.forcefillgameplaybotsteam2") && !first.empty())
+        {
+            uint64_t requested = 0;
+            const auto parsed = std::from_chars(first.data(), first.data() + first.size(), requested);
+            if (parsed.ec == std::errc{} && parsed.ptr == first.data() + first.size())
+            {
+                uint64_t maxPerTeam = 32;
+                if (server->m_creationInfo && server->m_creationInfo->maxPlayers > 0)
+                {
+                    maxPerTeam = std::min<uint64_t>(32, static_cast<uint64_t>((server->m_creationInfo->maxPlayers + 1) / 2));
+                }
+                const uint64_t clamped = std::min(requested, maxPerTeam);
+                if (clamped != requested)
+                {
+                    KYBER_LOG(Warning, "[Room] Clamping " << command.originalName << " from " << requested << " to " << clamped
+                                                          << " for maxPlayers=" << (server->m_creationInfo ? server->m_creationInfo->maxPlayers : 0));
+                }
+                text = command.originalName + " " + std::to_string(clamped);
+            }
+        }
+        if (text.empty())
+        {
+            text = command.args.empty() ? command.originalName : command.originalName + " " + command.args;
+        }
         g_program->m_console->EnqueueCommand(text.c_str());
     }
 }
@@ -831,7 +895,6 @@ void ServerUpdatePassPreFrameHk(void* inst, const UpdateParameters& params)
     }
     if (server->IsRunning() && server->m_levelLoaded && server->m_serverInstance && server->m_playerManager)
         roomControl.commands.Process([server](const RoomCommand& command) { ExecuteRoomCommand(server, command); });
-    ProcessTeamChanges(server);
     if (g_program->m_isDedicatedServer)
     {
         CommonInterfaceService::PublishDedicatedState();
@@ -852,6 +915,7 @@ void ServerUpdatePassPreFrameHk(void* inst, const UpdateParameters& params)
 
     GenericUpdateManager::Get().Call(UpdateType_Server_PreFrame, params);
     trampoline(inst, params);
+    if (g_program->m_server == server) ProcessTeamChanges(server);
     TickMinecraftNativeVisualServer();
     TickMinecraftNativeCombatServer();
 }
@@ -883,6 +947,7 @@ bool ServerConnectionOnCreatePlayerMessageHk(ServerConnection* inst, NetworkCrea
         return trampoline(inst, message);
     }
 
+    if (!inst || !message || !message->playerName) return false;
     if (!g_program->m_server->m_onlineMode)
     {
         KYBER_LOG(Info, "[Server] " << message->playerName << " joined (Spectator: " << message->isSpectator << ")");
@@ -911,10 +976,23 @@ bool ServerConnectionOnCreatePlayerMessageHk(ServerConnection* inst, NetworkCrea
     NetworkCreatePlayerMessage* copiedMessage = MemoryUtils::Copy(FB_SERVER_ARENA, message, 0x68);
 
     g_program->GetAPI()->GetClientServer()->ConsumeJoinToken(g_program->m_server->m_serverId, authToken,
-        [inst, playerName, copiedMessage](std::optional<const ConsumeJoinTokenResponse*> response) {
-            if (!response)
+        [inst, copiedMessage](std::optional<const ConsumeJoinTokenResponse*> response) {
+            auto* server = g_program->m_server;
+            auto* context = server ? server->GetServerGameContext() : nullptr;
+            auto* peer = context ? context->serverPeer : nullptr;
+            if (!peer || !server->m_playerManager ||
+                eastl::find(peer->m_connections.begin(), peer->m_connections.end(), inst) == peer->m_connections.end())
             {
-                KYBER_LOG(Info, "[Server] Kicking " << playerName.c_str() << " as their join token was invalid");
+                FB_SERVER_ARENA->free(copiedMessage);
+                return;
+            }
+
+            uint64_t userId = 0;
+            const std::string id = response ? (*response)->id() : "";
+            const auto parsed = std::from_chars(id.data(), id.data() + id.size(), userId);
+            if (parsed.ec != std::errc{} || parsed.ptr != id.data() + id.size() || userId == 0)
+            {
+                FB_SERVER_ARENA->free(copiedMessage);
                 KYBER_LOG(Warning, "LAN_STAGE[server.player_join.reject] reason=invalid_join_token");
                 inst->SafeDisconnect("KYBER failed to authenticate your connection.\n\nPlease visit discord.gg/kyber for support.");
                 return;
@@ -924,8 +1002,6 @@ bool ServerConnectionOnCreatePlayerMessageHk(ServerConnection* inst, NetworkCrea
             KYBER_LOG(Info, "[Server] Join token processed, letting user join as '" << copiedMessage->playerName << "'");
             KYBER_LOG(Info, "LAN_STAGE[server.player_join.accept] userId=" << (*response)->id() << " name=" << copiedMessage->playerName);
 
-            uint64_t userId = stoull((*response)->id());
-
             // we cant inherit this trampoline due to it being static so we have to make a new one
             static const auto trampoline = HookManager::Call(ServerConnectionOnCreatePlayerMessageHk);
             trampoline(inst, copiedMessage);
@@ -934,7 +1010,7 @@ bool ServerConnectionOnCreatePlayerMessageHk(ServerConnection* inst, NetworkCrea
             if (player != nullptr)
             {
                 player->m_onlineId.m_nativeData = userId;
-                strcpy(player->m_onlineId.m_id, player->m_name);
+                strncpy_s(player->m_onlineId.m_id, copiedMessage->playerName, _TRUNCATE);
 
                 if (g_program->m_scriptManager != nullptr)
                 {

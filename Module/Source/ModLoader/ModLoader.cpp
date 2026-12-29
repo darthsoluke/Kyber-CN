@@ -25,6 +25,7 @@
 #include <EASTL/set.h>
 #include <EASTL/sort.h>
 
+#include <atomic>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -202,10 +203,23 @@ bool RuntimeDatabaseDomainReadEbxPartitionFromStreamHk(void* inst, const char* n
         return result;
     }
 
-    KYBER_LOG(Debug, "Deferring EBX asset: " << name);
+    if (!result || partition == nullptr)
+    {
+        return result;
+    }
+
     DataContainer* container = partition->GetPrimaryInstance();
-    g_modLoader->m_deferredContainerCreationQueue.push_back(ContainerCreationInfo{
-        inst, *reinterpret_cast<uint32_t*>(reinterpret_cast<__int64>(inst) + 0x30), container, name, false, resource.dupedWithHandler });
+    if (container == nullptr)
+    {
+        return result;
+    }
+
+    KYBER_LOG(Debug, "Deferring EBX asset: " << name);
+    {
+        std::lock_guard<std::mutex> lock(g_modLoader->m_stateMutex);
+        g_modLoader->m_deferredContainerCreationQueue.push_back(ContainerCreationInfo{
+            inst, *reinterpret_cast<uint32_t*>(reinterpret_cast<__int64>(inst) + 0x30), container, name, false, resource.dupedWithHandler });
+    }
 
     return result;
 }
@@ -237,6 +251,8 @@ DatabasePartition* RuntimeDatabaseDomainFindPartitionFromGuidIncludingImportsHk(
 }
 
 
+static std::mutex s_chunkMapMutex;
+static std::atomic<uint32_t> s_nextChunkHandle{ 1 };
 static std::map<__int64, PendingChunk> s_pendingChunksMap;
 static std::map<Guid, ModifiedChunk> s_modifiedChunksMap;
 
@@ -257,32 +273,63 @@ uint64_t* ResourceManagerBeginChunkReadHk(
 {
     static auto trampoline = HookManager::Call(ResourceManagerBeginChunkReadHk);
 
-    if (s_modifiedChunksMap.count(guid))
     {
-        KYBER_LOG(Info, "[ModLoader] Loading custom overridden chunk: " << guid.ToString() << " Size: " << size << " Priority: " << priority
-                                                            << " BundleId: " << bundleId << " a7: " << a7);
-        ModifiedChunk& chunk = s_modifiedChunksMap[guid];
-        PendingChunk pendingChunk{};
-        *handleId = rand() % 100000;
-        pendingChunk.handle = *handleId;
-        pendingChunk.src = chunk.data;
-        pendingChunk.srcSize = chunk.size;
-        pendingChunk.dst = buffer;
-        pendingChunk.dstSize = size;
-        pendingChunk.dstOffset = 0;
-        s_pendingChunksMap.emplace(*handleId, pendingChunk);
-        return new uint64_t((uint64_t(2) << 56) | *handleId);
+        std::lock_guard<std::mutex> lock(s_chunkMapMutex);
+        auto modIt = s_modifiedChunksMap.find(guid);
+        if (modIt != s_modifiedChunksMap.end())
+        {
+            KYBER_LOG(Info, "[ModLoader] Loading custom overridden chunk: " << guid.ToString() << " Size: " << size << " Priority: " << priority
+                                                                << " BundleId: " << bundleId << " a7: " << a7);
+            const ModifiedChunk& chunk = modIt->second;
+            const uint32_t id = s_nextChunkHandle.fetch_add(1, std::memory_order_relaxed) & 0x7FFFFFFFu;
+            *handleId = static_cast<int>(id);
+            const uint64_t fullHandle = (uint64_t(2) << 56) | id;
+            PendingChunk pendingChunk{};
+            pendingChunk.handle = static_cast<__int64>(fullHandle);
+            pendingChunk.src = chunk.data;
+            pendingChunk.srcSize = chunk.size;
+            pendingChunk.dst = buffer;
+            pendingChunk.dstSize = size;
+            pendingChunk.dstOffset = 0;
+            s_pendingChunksMap.emplace(static_cast<__int64>(fullHandle), pendingChunk);
+            return new uint64_t(fullHandle);
+        }
     }
 
     return trampoline(handleId, guid, buffer, priority, size, bundleId, a7);
 }
 
+static bool HasPendingChunkLocked(uint64_t handle)
+{
+    const __int64 key = static_cast<__int64>(handle);
+    const __int64 lowKey = static_cast<__int64>(handle & 0x00FFFFFFFFFFFFFFULL);
+    return s_pendingChunksMap.find(key) != s_pendingChunksMap.end() ||
+           s_pendingChunksMap.find(lowKey) != s_pendingChunksMap.end();
+}
+
+static bool TakePendingChunk(uint64_t handle, PendingChunk& out)
+{
+    std::lock_guard<std::mutex> lock(s_chunkMapMutex);
+    auto it = s_pendingChunksMap.find(static_cast<__int64>(handle));
+    if (it == s_pendingChunksMap.end())
+    {
+        it = s_pendingChunksMap.find(static_cast<__int64>(handle & 0x00FFFFFFFFFFFFFFULL));
+    }
+    if (it == s_pendingChunksMap.end())
+    {
+        return false;
+    }
+    out = it->second;
+    s_pendingChunksMap.erase(it);
+    return true;
+}
+
 bool ResourceManagerPollChunkOperationHk(uint64_t handle, bool* cancelled = 0)
 {
     static auto trampoline = HookManager::Call(ResourceManagerPollChunkOperationHk);
-    for (auto& pendingChunk : s_pendingChunksMap)
     {
-        if (pendingChunk.first == handle)
+        std::lock_guard<std::mutex> lock(s_chunkMapMutex);
+        if (HasPendingChunkLocked(handle))
         {
             KYBER_LOG(Debug, "[ModLoader] Polled chunk " << handle);
             return true;
@@ -294,9 +341,9 @@ bool ResourceManagerPollChunkOperationHk(uint64_t handle, bool* cancelled = 0)
 bool ResourceManagerPollChunkOperationExHk(uint64_t handle, bool* cancelled = 0)
 {
     static auto trampoline = HookManager::Call(ResourceManagerPollChunkOperationExHk);
-    for (auto& pendingChunk : s_pendingChunksMap)
     {
-        if (pendingChunk.first == handle)
+        std::lock_guard<std::mutex> lock(s_chunkMapMutex);
+        if (HasPendingChunkLocked(handle))
         {
             KYBER_LOG(Debug, "[ModLoader] Polled chunk " << handle);
             return true;
@@ -308,16 +355,12 @@ bool ResourceManagerPollChunkOperationExHk(uint64_t handle, bool* cancelled = 0)
 bool ResourceManagerEndChunkReadHk(uint64_t handle)
 {
     static auto trampoline = HookManager::Call(ResourceManagerEndChunkReadHk);
-    for (auto& entry : s_pendingChunksMap)
+    PendingChunk pendingChunk{};
+    if (TakePendingChunk(handle, pendingChunk))
     {
-        if (entry.first == handle)
-        {
-            auto& pendingChunk = entry.second;
-            MemoryUtils::Patch(const_cast<void*>(pendingChunk.dst), const_cast<void*>(pendingChunk.src),
-                std::min(pendingChunk.dstSize, pendingChunk.srcSize));
-            s_pendingChunksMap.erase(entry.first);
-            return true;
-        }
+        MemoryUtils::Patch(const_cast<void*>(pendingChunk.dst), const_cast<void*>(pendingChunk.src),
+            std::min(pendingChunk.dstSize, pendingChunk.srcSize));
+        return true;
     }
     return trampoline(handle);
 }
@@ -325,16 +368,12 @@ bool ResourceManagerEndChunkReadHk(uint64_t handle)
 bool ResourceManagerEndChunkReadExHk(uint64_t handle)
 {
     static auto trampoline = HookManager::Call(ResourceManagerEndChunkReadExHk);
-    for (auto& entry : s_pendingChunksMap)
+    PendingChunk pendingChunk{};
+    if (TakePendingChunk(handle, pendingChunk))
     {
-        if (entry.first == handle)
-        {
-            auto& pendingChunk = entry.second;
-            MemoryUtils::Patch(const_cast<void*>(pendingChunk.dst), const_cast<void*>(pendingChunk.src),
-                std::min(pendingChunk.dstSize, pendingChunk.srcSize));
-            s_pendingChunksMap.erase(entry.first);
-            return true;
-        }
+        MemoryUtils::Patch(const_cast<void*>(pendingChunk.dst), const_cast<void*>(pendingChunk.src),
+            std::min(pendingChunk.dstSize, pendingChunk.srcSize));
+        return true;
     }
     return trampoline(handle);
 }
@@ -416,6 +455,7 @@ void ModLoader::ReadChunkSync(const Guid& guid, const void* dstBuffer, uint32_t 
 
 void ModLoader::ModifyChunk(const Guid& guid, const void* data, uint32_t size)
 {
+    std::lock_guard<std::mutex> lock(s_chunkMapMutex);
     s_modifiedChunksMap[guid] = ModifiedChunk{ guid, data, size };
 }
 
@@ -459,7 +499,7 @@ bool ResourceManagerCompartmentOnBeginBundleHk(ResourceManager_Compartment* inst
     return trampoline(inst, bundleName, isReload);
 }
 
-static int g_deferredHandlerDepth = 0;
+static thread_local int g_deferredHandlerDepth = 0;
 
 void RunHandler(ContainerCreationInfo& info, CustomAssetHandlerLoadStage loadStage)
 {
@@ -539,10 +579,24 @@ void RuntimeDatabaseDomainFetchNewlyLoadedPartitionsHk(void* inst, eastl::vector
     trampoline(inst, partitions);
     // KYBER_LOG(Info, "Loaded partitions: " << partitions.size());
 
-    auto& vec = g_modLoader->m_domainLoadedPartitions[inst];
+    {
+        std::lock_guard<std::mutex> lock(g_modLoader->m_stateMutex);
+        auto& vec = g_modLoader->m_domainLoadedPartitions[inst];
+        for (const auto& partition : partitions)
+        {
+            if (partition != nullptr)
+            {
+                vec[partition->GetPartitionGuid()] = partition;
+            }
+        }
+    }
+
     for (const auto& partition : partitions)
     {
-        vec[partition->GetPartitionGuid()] = partition;
+        if (partition == nullptr)
+        {
+            continue;
+        }
         DataContainer* instance = partition->GetPrimaryInstance();
 
         if (g_program->m_scriptManager != nullptr)
@@ -553,35 +607,39 @@ void RuntimeDatabaseDomainFetchNewlyLoadedPartitionsHk(void* inst, eastl::vector
 
     KYBER_LOG(Debug, "Resolving references for compartment");
 
-    auto& queue = g_modLoader->m_deferredContainerCreationQueue;
-    for (size_t i = 0; i < queue.size(); i++)
+    std::vector<ContainerCreationInfo> toRun;
     {
-        ContainerCreationInfo& info = queue[i];
-        bool found = false;
-        for (const auto& partition : partitions)
+        std::lock_guard<std::mutex> lock(g_modLoader->m_stateMutex);
+        auto& queue = g_modLoader->m_deferredContainerCreationQueue;
+        for (auto& info : queue)
         {
-            if (partition->GetPrimaryInstance() != info.container)
+            if (info.referencesResolved || inst != info.runtimeDatabaseDomain)
             {
                 continue;
             }
 
-            found = true;
-            break;
-        }
+            bool found = false;
+            for (const auto& partition : partitions)
+            {
+                if (partition != nullptr && partition->GetPrimaryInstance() == info.container)
+                {
+                    found = true;
+                    break;
+                }
+            }
 
-        if (!found)
-        {
-            continue;
-        }
+            if (!found)
+            {
+                continue;
+            }
 
-        void* deferredDomain = info.runtimeDatabaseDomain;
-        if (info.referencesResolved || inst != deferredDomain)
-        {
-            continue;
+            info.referencesResolved = true;
+            toRun.push_back(info);
         }
+    }
 
-        info.referencesResolved = true;
-        ContainerCreationInfo infoCopy = info;
+    for (auto& infoCopy : toRun)
+    {
         KYBER_LOG(Debug, "Running stage [ReferencesResolved] handlers");
         g_deferredHandlerDepth++;
         RunHandler(infoCopy, CustomAssetHandlerLoadStage_ReferencesResolved);
@@ -594,11 +652,14 @@ void ResourceManagerCompartmentResolveReferencesHk(ResourceManager_Compartment* 
     static auto trampoline = HookManager::Call(ResourceManagerCompartmentResolveReferencesHk);
     trampoline(inst);
 
-    for (auto& compartment : debugCompartments)
     {
-        for (auto& bundle : compartment.second.m_bundles)
+        std::lock_guard<std::mutex> lock(loadingBundleLock);
+        for (auto& compartment : debugCompartments)
         {
-            bundle.loaded = true;
+            for (auto& bundle : compartment.second.m_bundles)
+            {
+                bundle.loaded = true;
+            }
         }
     }
 }
@@ -608,17 +669,25 @@ void ResourceManagerCompartmentEndClearHk(ResourceManager_Compartment* inst)
     static auto trampoline = HookManager::Call(ResourceManagerCompartmentEndClearHk);
     trampoline(inst);
 
-    debugCompartments.erase(inst);
-    g_modLoader->m_domainLoadedPartitions.erase(inst->m_domain);
-
-    auto& queue = g_modLoader->m_deferredContainerCreationQueue;
-    size_t before = queue.size();
-    queue.erase(eastl::remove_if(queue.begin(), queue.end(),
-                    [inst](const ContainerCreationInfo& info) { return info.runtimeDatabaseDomain == inst->m_domain; }),
-        queue.end());
-    if (queue.size() != before)
     {
-        KYBER_LOG(Info, "[ModLoader] Dropped " << (before - queue.size()) << " stale deferred handler(s) for cleared compartment");
+        std::lock_guard<std::mutex> lock(loadingBundleLock);
+        debugCompartments.erase(inst);
+    }
+    size_t dropped = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_modLoader->m_stateMutex);
+        g_modLoader->m_domainLoadedPartitions.erase(inst->m_domain);
+
+        auto& queue = g_modLoader->m_deferredContainerCreationQueue;
+        size_t before = queue.size();
+        queue.erase(eastl::remove_if(queue.begin(), queue.end(),
+                        [inst](const ContainerCreationInfo& info) { return info.runtimeDatabaseDomain == inst->m_domain; }),
+            queue.end());
+        dropped = before - queue.size();
+    }
+    if (dropped != 0)
+    {
+        KYBER_LOG(Info, "[ModLoader] Dropped " << dropped << " stale deferred handler(s) for cleared compartment");
     }
 
     KYBER_LOG(Debug, "Cleared resource compartment " << std::hex << inst);
@@ -645,6 +714,7 @@ void ModLoader::Render()
         return;
     }
 
+    std::lock_guard<std::mutex> lock(loadingBundleLock);
     // if (settings->RenderOnlyLoadingBundles)
     if (true)
     {
@@ -670,8 +740,6 @@ void ModLoader::Render()
 
     int x = 30;
     int y = 50;
-
-    std::lock_guard<std::mutex> lock(loadingBundleLock);
     // DebugRenderer_drawText(x, y, { 252, 186, 3, 255 }, "Bundles being loaded:", 1.25);
     // DebugRenderer_drawText(x, y, { 255, 255, 255, 255 }, "Bundles being loaded:", 0x3F800000);
     DebugRenderer_drawText(
@@ -713,19 +781,26 @@ void ResourceManagerUpdateResourcesHk(void* inst, bool newTick, bool forced)
         return;
     }
 
-    auto& queue = g_modLoader->m_deferredContainerCreationQueue;
-    for (size_t i = 0; i < queue.size();)
+    std::vector<ContainerCreationInfo> ready;
     {
-        if (!queue[i].referencesResolved)
+        std::lock_guard<std::mutex> lock(g_modLoader->m_stateMutex);
+        auto& queue = g_modLoader->m_deferredContainerCreationQueue;
+        for (size_t i = 0; i < queue.size();)
         {
-            ++i;
-            continue;
-        }
+            if (!queue[i].referencesResolved)
+            {
+                ++i;
+                continue;
+            }
 
+            ready.push_back(std::move(queue[i]));
+            queue.erase(queue.begin() + i);
+        }
+    }
+
+    for (auto& info : ready)
+    {
         KYBER_LOG(Debug, "Running stage [PostLoad] handlers");
-        // make copy just in case the queue is modified
-        ContainerCreationInfo info = std::move(queue[i]);
-        queue.erase(queue.begin() + i);
         g_deferredHandlerDepth++;
         RunHandler(info, CustomAssetHandlerLoadStage_PostLoad);
         g_deferredHandlerDepth--;
@@ -1046,7 +1121,7 @@ void MergeLayoutManifest(LayoutManifest& manifest)
 
     KYBER_LOG(Info, "[ModLoader] Added new manifest chunks and bundles");
 
-    eastl::unordered_set<uint32_t> modified;
+    eastl::unordered_set<uint64_t> modified;
 
     for (auto& resource : g_modLoader->m_modResources)
     {
@@ -1070,8 +1145,7 @@ void MergeLayoutManifest(LayoutManifest& manifest)
                     continue;
                 }
 
-                uint32_t unique =
-                    StringUtils::HashQuickLower((std::to_string(resource.uniqueIdWithType) + "_" + std::to_string(entry.first)).c_str());
+                const uint64_t unique = (uint64_t(resource.uniqueIdWithType) << 32) | uint32_t(entry.first);
                 if (modified.count(unique))
                 {
                     continue;
@@ -1101,8 +1175,7 @@ void MergeLayoutManifest(LayoutManifest& manifest)
                 {
                     continue;
                 }
-                uint32_t unique =
-                    StringUtils::HashQuickLower((std::to_string(resource.uniqueIdWithType) + "_" + std::to_string(entry.first)).c_str());
+                const uint64_t unique = (uint64_t(resource.uniqueIdWithType) << 32) | uint32_t(entry.first);
                 if (modified.count(unique))
                 {
                     continue;
@@ -1132,8 +1205,7 @@ void MergeLayoutManifest(LayoutManifest& manifest)
                     continue;
                 }
 
-                uint32_t unique =
-                    StringUtils::HashQuickLower((std::to_string(resource.uniqueIdWithType) + "_" + std::to_string(entry.first)).c_str());
+                const uint64_t unique = (uint64_t(resource.uniqueIdWithType) << 32) | uint32_t(entry.first);
                 if (modified.count(unique))
                 {
                     continue;
@@ -1572,9 +1644,6 @@ RTErrorT ModLoader::LoadMod(const eastl::string& fileName, const eastl::string& 
         modResource.data.h32 = resource->h32;
         modResource.data.firstMip = resource->firstMip;
 
-        modResource.uniqueIdWithType =
-            StringUtils::HashQuickLower((std::to_string(modResource.type) + "_" + modResource.name.c_str()).c_str());
-
 #ifdef BUNDLE_AUDITS
         {
             eastl::string log;
@@ -1649,12 +1718,21 @@ void ModLoader::FinalizeModLoads()
 
     m_modResources.clear();
 
+    // Assign collision-free IDs within this load. A bundle key uses the other 32 bits.
+    eastl::unordered_map<eastl::string, uint32_t> ids;
     m_modResources.reserve(m_mods.size());
     for (int i = m_mods.size() - 1; i >= 0; --i)
     {
         for (const auto& resource : m_mods[i].resources)
         {
+            auto key = resource.GetNameWithType();
+            for (auto& c : key)
+            {
+                if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            }
+            const auto id = ids.insert(eastl::make_pair(key, static_cast<uint32_t>(ids.size()))).first->second;
             m_modResources.push_back(resource);
+            m_modResources.back().uniqueIdWithType = id;
         }
     }
 

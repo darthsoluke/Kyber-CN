@@ -121,6 +121,35 @@ void main() {
     manifestHash: crypto.sha256.convert(manifestBytes).toString(),
   );
 
+  test('cancelled room export leaves no visible or partial package', () async {
+    final tmp = await Directory.systemTemp.createTemp('kyber-room-');
+    addTearDown(() => tmp.delete(recursive: true));
+    final library = await tmp.createTemp('library-');
+    final destination = await tmp.createTemp('export-');
+    final packs = ModPackageService(DirectModSyncService(), library);
+    var active = true;
+    await expectLater(
+      packs.exportRoom(
+        localRoom(),
+        destination,
+        active: () => active,
+        progress: (_, _) => active = false,
+      ),
+      throwsA(isA<DirectModSyncException>()),
+    );
+    expect(await destination.list().toList(), isEmpty);
+    await expectLater(
+      packs.exportRoom(
+        localRoom(),
+        library,
+        active: () => true,
+        progress: (_, _) => fail('unexpected download'),
+      ),
+      throwsA(isA<DirectModSyncException>()),
+    );
+    expect(await library.list().toList(), isEmpty);
+  });
+
   test(
     'export, import without server, recover cached files and reject corruption',
     () async {
@@ -165,7 +194,10 @@ void main() {
       final installed = File(
         p.joinAll([library.path, ...p.posix.split(entry.relativePath)]),
       );
-      await installed.rename(p.join(library.path, 'renamed.fbmod'));
+      final subfolder = await Directory(p.join(library.path, '本地模组')).create();
+      final reused = await installed.rename(
+        p.join(subfolder.path, 'renamed.fbmod'),
+      );
       final cached = (await packs.cached(room))!;
       await packs.reuseLocal(cached, active: () => true);
       expect(
@@ -173,8 +205,7 @@ void main() {
         isTrue,
       );
       expect(await installed.exists(), isFalse);
-      expect(cached.entries.single.loadPath, 'renamed.fbmod');
-      final reused = File(p.join(library.path, 'renamed.fbmod'));
+      expect(cached.entries.single.loadPath, '本地模组/renamed.fbmod');
       final modified = await reused.lastModified();
       await reused.writeAsBytes(content.reversed.toList());
       await reused.setLastModified(modified);

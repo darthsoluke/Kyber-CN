@@ -292,7 +292,7 @@ final class DedicatedServerModSyncService {
       ..headers.set(HttpHeaders.etagHeader, '"${entry.sha256}"')
       ..headers.add(
         'Content-Disposition',
-        'attachment; filename="${basename(entry.path)}"',
+        "attachment; filename*=UTF-8''${Uri.encodeComponent(basename(entry.path)).replaceAll("'", '%27').replaceAll('*', '%2A').replaceAll('(', '%28').replaceAll(')', '%29')}",
       )
       ..headers.add('X-Kyber-Mod-Sha256', entry.sha256);
     if (range != null) {

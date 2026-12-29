@@ -69,6 +69,27 @@ void main() {
     expect(await owned.readAsString(), 'replacement');
   });
 
+  test(
+    'bulk editor import publishes one ordered list without duplicate paths',
+    () async {
+      final editor = CollectionEditorCubit();
+      addTearDown(editor.close);
+      final a = _mod('pack/a.fbmod', name: 'A', version: '1');
+      final b = _mod('pack/b.fbmod', name: 'B', version: '1');
+      final updates = <CollectionEditorState>[];
+      final sub = editor.stream.listen(updates.add);
+      addTearDown(sub.cancel);
+      editor.createCollection(initialMods: [a, b, a]);
+      editor.moveMod(2, 0);
+      await editor.removeMod(-1);
+      await Future<void>.delayed(Duration.zero);
+      expect(updates.single.selectedCollection!.mods.map((m) => m.name), [
+        'A',
+        'B',
+      ]);
+    },
+  );
+
   test('indexed lookup requires unambiguous paths or identities', () {
     final a = _mod('pack/a.fbmod', name: 'A', version: '1');
     final b = _mod('pack/b.fbmod', name: 'A', version: '1');

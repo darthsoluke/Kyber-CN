@@ -189,6 +189,10 @@ class AppLocalizations {
       'pack.verified': 'Download site attached',
       'pack.incomplete': 'Select the complete exported folder, including manifest.json and mods.',
       'pack.exists': 'This package already exists. Choose another folder.',
+      'pack.outsideLibrary':
+          'Choose a folder outside your mod library to avoid importing duplicate mods.',
+      'pack.archiveFailed':
+          'Could not export the collection. Check missing mods, duplicate filenames and folder permissions.',
       'invite.downloads': 'Transfer mods via SakuraFRP',
       'invite.mainland': 'Use a shared folder or HTTPS site for mods. Only gameplay and discovery use SakuraFRP.',
       'invite.preinstall': 'Share the exported folder or add a download site after connecting. Mod files stay off the tunnel.',
@@ -1074,6 +1078,8 @@ class AppLocalizations {
       'pack.verified': '已附加下载站',
       'pack.incomplete': '请选择完整的模组包目录，里面应包含 manifest.json 和 mods 文件夹。',
       'pack.exists': '这里已有同一份模组包，请选择其他目录。',
+      'pack.outsideLibrary': '请选择模组库以外的文件夹，避免导出的文件被重复导入。',
+      'pack.archiveFailed': '合集导出失败。请检查模组是否缺失、文件是否同名，以及目标目录是否可写。',
       'invite.downloads': '经 SakuraFRP 传输模组',
       'invite.mainland': '此节点仅用于联机。模组可通过共享文件夹或独立下载站同步。',
       'invite.preinstall': '默认不走隧道传模组。可单独分享模组包，或开启邀请后附加下载站。',

@@ -10,6 +10,9 @@
 
 #include <EASTL/sort.h>
 #include <cstdint>
+#include <cstring>
+#include <memory>
+#include <unordered_map>
 
 namespace Kyber
 {
@@ -143,32 +146,41 @@ public:
 
         buffer.setReadPos(offset);
 
-        for (uint32_t i = 0; i < size; i++)
+        if (offset > buffer.size() || size > (buffer.size() - offset) / sizeof(uint32_t))
         {
-            int32_t index = buffer.getInt();
-            m_resources.push_back((*entries)[index]);
+            m_indices.push_back(UINT32_MAX);
+            return;
         }
+        for (uint64_t i = 0; i < size; ++i) m_indices.push_back(buffer.getInt());
+    }
+
+    // Resolve after replacements and removal of live-edit blocks, not while parsing.
+    bool Remap(const ShaderBlockEntryList& entries)
+    {
+        for (auto& index : m_indices)
+        {
+            if (index >= entries.size() || !entries[index]) return false;
+            index = entries[index]->m_index;
+        }
+        return true;
     }
 
     virtual void Write(bb::ByteBuffer& buffer, RelocTable& table, uint64_t& startOffset) override
     {
         uint64_t offset = buffer.getWritePos();
 
-        for (ShaderBlockResource* resource : m_resources)
-        {
-            buffer.putInt(resource->m_index);
-        }
+        for (uint32_t index : m_indices) buffer.putInt(index);
 
         WritePadding(buffer, 0x08);
 
         ShaderBlockResource::Write(buffer, table, startOffset);
 
         buffer.putLong(offset);
-        buffer.putLong(m_resources.size());
+        buffer.putLong(m_indices.size());
     }
 
 private:
-    eastl::vector<ShaderBlockResource*> m_resources;
+    eastl::vector<uint32_t> m_indices;
 };
 
 class ShaderBlockEntry : public ShaderStaticParamDbBlock
@@ -229,7 +241,7 @@ public:
 
         for (uint32_t i = 0; i < count; i++)
         {
-            m_parameters.push_back(new ParameterEntry(buffer));
+            m_parameters.emplace_back(buffer);
         }
     }
 
@@ -238,9 +250,9 @@ public:
         uint64_t offset = buffer.getWritePos();
 
         buffer.putInt(m_parameters.size());
-        for (ParameterEntry* parameter : m_parameters)
+        for (auto& parameter : m_parameters)
         {
-            parameter->Write(buffer);
+            parameter.Write(buffer);
         }
 
         uint64_t size = (buffer.getWritePos() - offset);
@@ -253,7 +265,7 @@ public:
     }
 
 private:
-    std::vector<ParameterEntry*> m_parameters;
+    std::vector<ParameterEntry> m_parameters;
 };
 
 class MeshParamDbBlock : public ShaderBlockResource
@@ -273,7 +285,7 @@ public:
         int32_t count = buffer.getInt();
         for (uint32_t i = 0; i < count; i++)
         {
-            m_parameters.push_back(new ParameterEntry(buffer));
+            m_parameters.emplace_back(buffer);
         }
     }
 
@@ -282,9 +294,9 @@ public:
         uint64_t offset = buffer.getWritePos();
 
         buffer.putInt(m_parameters.size());
-        for (ParameterEntry* parameter : m_parameters)
+        for (auto& parameter : m_parameters)
         {
-            parameter->Write(buffer);
+            parameter.Write(buffer);
         }
 
         uint64_t size = (buffer.getWritePos() - offset);
@@ -301,7 +313,7 @@ public:
 private:
     Guid m_guid;
     int32_t m_lodIndex;
-    eastl::vector<ParameterEntry*> m_parameters;
+    std::vector<ParameterEntry> m_parameters;
 };
 
 class ShaderBlockMeshVariationEntry : public ShaderBlockResource
@@ -356,152 +368,71 @@ public:
         : m_resName(resName)
     {}
 
-    ~ModifiedShaderBlockDepot()
-    {
-        for (ShaderBlockResource* resource : m_resources)
-        {
-            delete resource;
-        }
-    }
-
     void Load(bb::ByteBuffer& buf)
     {
-        eastl::vector<uint64_t> offsets;
-        eastl::vector<uint64_t> hashes;
-        ShaderBlockEntryList resources;
-
-        int count = buf.getInt();
-        ReadPadding(buf, 0x10);
-
-        for (uint32_t i = 0; i < count; i++)
+        const int count = buf.getInt();
+        if (count <= 0 || buf.size() < 16 || static_cast<uint32_t>(count) > (buf.size() - 16) / 16) return;
+        for (int i = 0; i < count; ++i)
         {
-            uint64_t offset = buf.getLong();
-            uint64_t type = buf.getLong();
-
-            ShaderBlockResource* resource = nullptr;
+            buf.setReadPos(16 + 16 * i);
+            const uint64_t offset = buf.getLong();
+            const uint64_t type = buf.getLong();
+            if (type == 5) continue;
+            if (buf.size() < 24 || offset > buf.size() - 24) return;
+            std::unique_ptr<ShaderBlockResource> resource;
             switch (type)
             {
-            case 0:
-                resource = new ShaderBlockEntry();
-                break;
-            case 1:
-                resource = new ShaderPersistentParamDbBlock();
-                break;
-            case 2:
-                resource = new ShaderStaticParamDbBlock();
-                break;
-            case 3:
-                resource = new MeshParamDbBlock();
-                break;
-            case 4:
-                resource = new ShaderBlockMeshVariationEntry();
-                break;
-            case 5:
-                continue; // some type of live edit debug resource that is not needed, we can skip it
+            case 0: resource = std::make_unique<ShaderBlockEntry>(); break;
+            case 1: resource = std::make_unique<ShaderPersistentParamDbBlock>(); break;
+            case 2: resource = std::make_unique<ShaderStaticParamDbBlock>(); break;
+            case 3: resource = std::make_unique<MeshParamDbBlock>(); break;
+            case 4: resource = std::make_unique<ShaderBlockMeshVariationEntry>(); break;
             default:
-                KYBER_LOG(Error, "Unknown resource type " << type);
-                break;
-            }
-
-            offsets.push_back(offset);
-            resources.push_back(resource);
-        }
-
-        for (uint64_t i = 0; i < offsets.size(); ++i)
-        {
-            if (resources[i] == nullptr)
-            {
-                KYBER_LOG(Error, "Resource " << i << "/" << offsets.size() << " is null");
-                __debugbreak();
+                KYBER_LOG(Warning, "[ModLoader] Unsupported shader modification type " << type);
                 continue;
             }
 
-            buf.setReadPos(offsets[i]);
-            resources[i]->Read(buf, nullptr);
-            hashes.push_back(resources[i]->m_hash);
-        }
-
-        // Replace entries that are modified
-        for (int i = 0; i < m_hashes.size(); ++i)
-        {
-            size_t hashIndex = eastl::find(hashes.begin(), hashes.end(), m_hashes[i]) - hashes.begin();
-            if (hashIndex != hashes.size())
-            {
-                m_resources[i] = resources[hashIndex];
-            }
-        }
-
-        // Add entries that are not in the original asset
-        for (int i = 0; i < hashes.size(); ++i)
-        {
-            if (!ContainsHash(hashes[i]))
-            {
-                AddResource(hashes[i], resources[i]);
-            }
+            buf.setReadPos(static_cast<uint32_t>(offset));
+            resource->Read(buf, nullptr);
+            const auto hash = resource->m_hash;
+            m_resources[hash] = std::move(resource);
         }
     }
 
-    bool HasResources() const { return !m_hashes.empty(); }
+    bool HasResources() const { return !m_resources.empty(); }
 
-    bool ContainsHash(uint64_t hash)
+    std::unique_ptr<ShaderBlockResource> Take(uint64_t hash)
     {
-        return eastl::find(m_hashes.begin(), m_hashes.end(), hash) != m_hashes.end();
-    }
-
-    ShaderBlockResource* GetResource(uint64_t hash)
-    {
-        size_t indexOf = eastl::find(m_hashes.begin(), m_hashes.end(), hash) - m_hashes.begin();
-        if (indexOf != m_hashes.size())
-        {
-            return m_resources[indexOf];
-        }
-
-        return nullptr;
-    }
-
-    void AddResource(uint64_t hash, ShaderBlockResource* resource)
-    {
-        size_t indexOf = eastl::find(m_hashes.begin(), m_hashes.end(), hash) - m_hashes.begin();
-        if (indexOf == m_hashes.size())
-        {
-            m_hashes.push_back(hash);
-            m_resources.push_back(nullptr);
-        }
-
-        m_resources[indexOf] = resource;
+        auto it = m_resources.find(hash);
+        if (it == m_resources.end()) return nullptr;
+        return std::move(it->second);
     }
 
     void Collect()
     {
-        for (auto& resource : g_modLoader->m_modResources)
+        // The highest priority mod is stored first and must win on duplicate hashes.
+        for (auto it = g_modLoader->m_modResources.rbegin(); it != g_modLoader->m_modResources.rend(); ++it)
         {
+            const auto& resource = *it;
             if (resource.type != FrostyResourceType_Res || resource.name != m_resName)
             {
                 continue;
             }
 
-            if (resource.handlerHash == 0)
-            {
-                continue;
-            }
-
-            bb::ByteBuffer buf(reinterpret_cast<uint8_t*>(const_cast<void*>(resource.data.buffer)), resource.data.size);
-
-            std::string typeName = buf.getNullTerminatedString();
-            KYBER_LOG(Debug, "Loading handler data " << typeName << " from " << resource.modName.c_str());
-
-            bb::ByteBuffer buf2(
-                reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(const_cast<void*>(resource.data.buffer)) + typeName.size() + 1),
-                resource.data.size - typeName.size() - 1);
-            Load(buf2);
+            if (resource.handlerHash == 0 || !resource.data.buffer || !resource.data.size) continue;
+            auto* start = static_cast<const uint8_t*>(resource.data.buffer);
+            auto* end = static_cast<const uint8_t*>(std::memchr(start, 0, resource.data.size));
+            if (!end) continue;
+            const auto prefix = end + 1 - start;
+            bb::ByteBuffer changes(const_cast<uint8_t*>(end + 1), resource.data.size - prefix);
+            Load(changes);
         }
     }
 
 private:
     eastl::string m_resName;
 
-    ShaderBlockEntryList m_resources;
-    eastl::vector<uint64_t> m_hashes;
+    std::unordered_map<uint64_t, std::unique_ptr<ShaderBlockResource>> m_resources;
 };
 
 void* ShaderBlockDepotLoaderFixupTurboBulkHk(void* inst, TurboBulkData* bulk, TurboLoadData* data, TurboLoadRange2* ranges)
@@ -523,6 +454,9 @@ void* ShaderBlockDepotLoaderFixupTurboBulkHk(void* inst, TurboBulkData* bulk, Tu
 
     eastl::vector<uint64_t> offsets;
     eastl::vector<ShaderBlockResource*> resources;
+    std::vector<std::unique_ptr<ShaderBlockResource>> owned;
+    if (data->meta->sbResourceCount > ranges->eaSize / 16) return trampoline(inst, bulk, data, ranges);
+    owned.reserve(data->meta->sbResourceCount);
 
     for (uint32_t i = 0; i < data->meta->sbResourceCount; i++)
     {
@@ -558,13 +492,11 @@ void* ShaderBlockDepotLoaderFixupTurboBulkHk(void* inst, TurboBulkData* bulk, Tu
             continue; // some type of live edit debug resource that is not needed, we can skip it
         default:
             KYBER_LOG(Error, "[ModLoader] ShaderBlockDepot " << data->name << " has unknown resource type " << type << ", loading it unmodified");
-            for (ShaderBlockResource* r : resources)
-            {
-                delete r;
-            }
             return trampoline(inst, bulk, data, ranges);
         }
 
+        owned.emplace_back(resource);
+        if (offset > ranges->eaSize || ranges->eaSize - offset < 24) return trampoline(inst, bulk, data, ranges);
         offsets.push_back(offset);
         resources.push_back(resource);
     }
@@ -581,18 +513,10 @@ void* ShaderBlockDepotLoaderFixupTurboBulkHk(void* inst, TurboBulkData* bulk, Tu
         buffer.setReadPos(offsets[i]);
         resources[i]->Read(buffer, &resources);
 
-        if (depot.ContainsHash(resources[i]->m_hash))
+        if (auto replacement = depot.Take(resources[i]->m_hash))
         {
-            ShaderBlockResource* existing = depot.GetResource(resources[i]->m_hash);
-            if (existing != nullptr)
-            {
-                delete resources[i];
-                resources[i] = existing;
-            }
-            else
-            {
-                KYBER_LOG(Error, "Resource not found in depot");
-            }
+            owned[i - runningSkipCount] = std::move(replacement);
+            resources[i] = owned[i - runningSkipCount].get();
         }
 
         resources[i]->m_index = i - runningSkipCount;
@@ -605,6 +529,12 @@ void* ShaderBlockDepotLoaderFixupTurboBulkHk(void* inst, TurboBulkData* bulk, Tu
     {
         if (resource != nullptr)
         {
+            auto* block = dynamic_cast<ShaderStaticParamDbBlock*>(resource);
+            if (block && !block->Remap(resources))
+            {
+                KYBER_LOG(Warning, "[ModLoader] Invalid shader block reference in " << data->name);
+                return trampoline(inst, bulk, data, ranges);
+            }
             rebuiltResources.push_back(resource);
         }
     }

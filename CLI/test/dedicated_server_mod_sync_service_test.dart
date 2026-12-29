@@ -205,7 +205,8 @@ void main() {
       final tempDir = Directory.systemTemp.createTempSync(
         'kyber_mod_http_test_',
       );
-      final file = File(p.join(tempDir.path, 'range.fbmod'))
+      const filename = "星战 O'Brien (1).fbmod";
+      final file = File(p.join(tempDir.path, filename))
         ..writeAsBytesSync(List<int>.generate(16, (index) => index));
       final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final port = probe.port;
@@ -236,9 +237,10 @@ void main() {
           manifest.sha256,
         );
 
-        final rangeRequest = await client.getUrl(
-          Uri.parse('http://127.0.0.1:$port/mods/0/range.fbmod'),
+        final uri = Uri.parse(
+          'http://127.0.0.1:$port/mods/0/${Uri.encodeComponent(filename)}',
         );
+        final rangeRequest = await client.getUrl(uri);
         rangeRequest.headers.set(HttpHeaders.rangeHeader, 'bytes=2-5');
         final rangeResponse = await rangeRequest.close();
         final bytes = await rangeResponse.fold<List<int>>(
@@ -246,6 +248,10 @@ void main() {
           (result, chunk) => result..addAll(chunk),
         );
         expect(rangeResponse.statusCode, HttpStatus.partialContent);
+        final disposition = rangeResponse.headers.value('content-disposition')!;
+        expect(disposition, startsWith("attachment; filename*=UTF-8''"));
+        expect(disposition, contains('%27'));
+        expect(Uri.decodeComponent(disposition.split("''").last), filename);
         expect(
           rangeResponse.headers.value(HttpHeaders.acceptRangesHeader),
           'bytes',
@@ -263,9 +269,7 @@ void main() {
         expect(wrongNameResponse.statusCode, HttpStatus.notFound);
 
         file.writeAsBytesSync(List<int>.generate(32, (index) => index));
-        final changedResponse = await (await client.getUrl(
-          Uri.parse('http://127.0.0.1:$port/mods/0/range.fbmod'),
-        )).close();
+        final changedResponse = await (await client.getUrl(uri)).close();
         expect(changedResponse.statusCode, HttpStatus.conflict);
         expect(
           await utf8.decoder.bind(changedResponse).join(),

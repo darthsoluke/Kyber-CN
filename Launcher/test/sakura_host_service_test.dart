@@ -2,12 +2,52 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kyber_launcher/features/server_browser/models/lan_server_metadata.dart';
+import 'package:kyber_launcher/features/server_browser/services/lan_server_discovery_service.dart';
 import 'package:kyber_launcher/features/server_browser/services/sakura_frp_api_service.dart';
 import 'package:kyber_launcher/features/server_browser/services/sakura_frp_discovery_service.dart';
 import 'package:kyber_launcher/features/server_browser/services/sakura_host_service.dart';
 import 'package:kyber_launcher/features/server_browser/services/sakura_node_latency.dart';
 
 void main() {
+  test(
+    'a managed room uses its TCP mod tunnel for discovery and self join',
+    () async {
+      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => http.close(force: true));
+      http.listen((req) async {
+        expect(req.uri.path, '/room.json');
+        req.response.write(
+          jsonEncode({
+            'protocol': LanServerProtocol.discoveryProtocol,
+            'authMode': 'offline',
+            'port': 26100,
+            'dedicated': true,
+            'modSync': {'enabled': true, 'manifestSha256': 'a' * 64},
+          }),
+        );
+        await req.response.close();
+      });
+      final endpoint = SakuraFrpEndpoint(
+        host: '127.0.0.1',
+        metadataPort: http.port,
+        gamePort: 37891,
+        localGamePort: 26100,
+        modSyncPort: http.port,
+        label: 'Test',
+        source: 'sakura_managed',
+        httpMetadata: true,
+      );
+      final room = await LanServerDiscoveryService().discoverSakuraEndpoint(
+        endpoint,
+      );
+      expect(room.port, 37891);
+      expect(
+        room.meta[LanServerMetadata.modSyncManifestUrlKey],
+        'http://127.0.0.1:${http.port}/manifest.json',
+      );
+    },
+  );
   test('stale node measurements cannot update a closed list', () async {
     var cancelled = false;
     await SakuraNodeLatency.scan(

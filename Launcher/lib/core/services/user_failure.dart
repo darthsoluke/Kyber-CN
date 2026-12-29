@@ -202,6 +202,7 @@ enum FailureArea {
     if (has('mod transfer conflict')) return 'pack.conflict';
     if (has('missing package')) return 'pack.incomplete';
     if (has('package already exists')) return 'pack.exists';
+    if (has('export inside mod library')) return 'pack.outsideLibrary';
     if (has('manifest') && (this == join || this == modSync))
       return 'failure.modSync';
     if (any([

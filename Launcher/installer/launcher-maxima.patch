@@ -1,8 +1,146 @@
+diff --git a/maxima-bootstrap/src/main.rs b/maxima-bootstrap/src/main.rs
+index 9cd16c2..1b30292 100644
+--- a/maxima-bootstrap/src/main.rs
++++ b/maxima-bootstrap/src/main.rs
+@@ -178,8 +178,26 @@ async fn run(args: &[String]) -> Result<bool, RunError> {
+         }
+ 
+         if arg.starts_with("qrc") {
+-            let query = arg.split("login_successful.html?").collect::<Vec<&str>>()[1];
+-            reqwest::get(format!("http://127.0.0.1:31033/auth?{}", query)).await?;
++            let query = arg
++                .split_once("login_successful.html?")
++                .map(|(_, qs)| qs)
++                .or_else(|| arg.split_once('?').map(|(_, qs)| qs))
++                .or_else(|| arg.split_once('#').map(|(_, qs)| qs))
++                .ok_or_else(|| {
++                    std::io::Error::new(
++                        std::io::ErrorKind::InvalidInput,
++                        "QRC redirect URL did not contain query parameters",
++                    )
++                })?;
++            let client = reqwest::Client::builder()
++                .no_proxy()
++                .connect_timeout(std::time::Duration::from_secs(5))
++                .timeout(std::time::Duration::from_secs(10))
++                .build()?;
++            client
++                .get(format!("http://127.0.0.1:31033/auth?{}", query))
++                .send()
++                .await?;
+ 
+             return Ok(true);
+         }
+diff --git a/maxima-lib/src/core/auth/login.rs b/maxima-lib/src/core/auth/login.rs
+index 44bd605..774fb1b 100644
+--- a/maxima-lib/src/core/auth/login.rs
++++ b/maxima-lib/src/core/auth/login.rs
+@@ -1,53 +1,74 @@
++use std::io;
++use std::time::Duration;
++
+ use lazy_static::lazy_static;
+ use regex::Regex;
+-use tokio::io::{AsyncBufReadExt, BufReader};
++use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+ use tokio::net::TcpListener;
+ 
+ use crate::core::{auth::storage::AuthError, clients::JUNO_PC_CLIENT_ID};
+ 
+ use super::context::AuthContext;
+ 
++const OAUTH_CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
++
+ lazy_static! {
+     static ref HTTP_PATTERN: Regex =
+         Regex::new(r"^([A-Za-z]+) +(.*) +(HTTP/[0-9][.][0-9])").unwrap();
+ }
+ 
+ pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result<(), AuthError> {
+-    open::that(context.nucleus_auth_url(JUNO_PC_CLIENT_ID, "code")?)?;
+     let listener = TcpListener::bind("127.0.0.1:31033").await?;
++    open::that(context.nucleus_auth_url(JUNO_PC_CLIENT_ID, "code")?)?;
+ 
+-    loop {
+-        let (mut socket, _) = listener.accept().await?;
++    let accept_loop = async {
++        loop {
++            let (mut socket, _) = listener.accept().await?;
+ 
+-        let (read, _) = socket.split();
+-        let mut reader = BufReader::new(read);
++            let (read, mut write) = socket.split();
++            let mut reader = BufReader::new(read);
+ 
+-        let mut line = String::new();
+-        reader.read_line(&mut line).await?;
++            let mut line = String::new();
++            reader.read_line(&mut line).await?;
+ 
+-        let captures = match HTTP_PATTERN.captures(&line) {
+-            Some(cap) => cap,
+-            None => continue,
+-        };
++            let captures = match HTTP_PATTERN.captures(&line) {
++                Some(cap) => cap,
++                None => continue,
++            };
+ 
+-        let path_and_query = captures.get(2).ok_or(AuthError::Query)?.as_str();
+-        if path_and_query.starts_with("/auth") {
+-            let query = path_and_query
+-                .split_once("?")
+-                .map(|(_, qs)| qs.trim())
+-                .map(querystring::querify)
+-                .ok_or(AuthError::Query)?;
++            let path_and_query = captures.get(2).ok_or(AuthError::Query)?.as_str();
++            if path_and_query.starts_with("/auth") {
++                let query = path_and_query
++                    .split_once("?")
++                    .map(|(_, qs)| qs.trim())
++                    .map(querystring::querify)
++                    .ok_or(AuthError::Query)?;
+ 
+-            for query in query {
+-                if query.0 == "code" {
+-                    context.set_code(query.1);
+-                    return Ok(());
++                let _ = write
++                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
++                    .await;
++                let _ = write.shutdown().await;
++
++                for query in query {
++                    if query.0 == "code" {
++                        context.set_code(query.1);
++                        return Ok(());
++                    }
+                 }
+-            }
+ 
+-            return Err(AuthError::NoAuthCode.into());
++                return Err(AuthError::NoAuthCode.into());
++            }
+         }
+-    }
++    };
++
++    tokio::time::timeout(OAUTH_CALLBACK_TIMEOUT, accept_loop)
++        .await
++        .map_err(|_| {
++            AuthError::Io(io::Error::new(
++                io::ErrorKind::TimedOut,
++                "EA login timed out waiting for browser redirect",
++            ))
++        })?
+ }
+ 
+ // Use the OOA API to retrieve an access token without a captcha
 diff --git a/maxima-lib/src/core/auth/mod.rs b/maxima-lib/src/core/auth/mod.rs
-index b885280..4238c0a 100644
+index b885280..64227ab 100644
 --- a/maxima-lib/src/core/auth/mod.rs
 +++ b/maxima-lib/src/core/auth/mod.rs
-@@ -30,7 +30,25 @@ pub async fn nucleus_auth_exchange<'a>(
+@@ -30,10 +30,28 @@ pub async fn nucleus_auth_exchange<'a>(
      let client = Client::builder()
          .redirect(redirect::Policy::none())
          .build()?;
@@ -28,7 +166,366 @@ index b885280..4238c0a 100644
 +    };
  
      if !res.status().is_redirection() {
-         return Err(AuthError::InvalidRedirect(None));
+-        return Err(AuthError::InvalidRedirect(None));
++        return Err(AuthError::InvalidRedirect);
+     }
+ 
+     let mut redirect_url = res
+@@ -45,7 +63,7 @@ pub async fn nucleus_auth_exchange<'a>(
+ 
+     // Failed, the user either has 2fa enabled or something went wrong
+     if redirect_url.starts_with("https://signin.ea.com") {
+-        return Err(AuthError::InvalidRedirect(Some(redirect_url.to_string())));
++        return Err(AuthError::InvalidRedirect);
+     }
+ 
+     // The Url crate doesn't like custom protocols :(
+@@ -82,11 +100,8 @@ pub enum TokenRefreshError {
+     #[error(transparent)]
+     Deserialization(#[from] serde_json::Error),
+ 
+-    #[error("token `{refresh_token}` could not be refreshed: {error}")]
+-    API {
+-        error: String,
+-        refresh_token: String,
+-    },
++    #[error("EA session refresh failed: {error}")]
++    API { error: String },
+ }
+ 
+ #[derive(Debug, Deserialize, Getters)]
+@@ -114,8 +129,29 @@ pub async fn nucleus_token_exchange(
+ 
+     let client = Client::builder()
+         .redirect(redirect::Policy::none())
++        .connect_timeout(std::time::Duration::from_secs(8))
++        .timeout(std::time::Duration::from_secs(20))
+         .build()?;
+-    let res = client.post(API_NUCLEUS_TOKEN).form(&query).send().await?;
++    let mut retries = 0;
++    let res = loop {
++        match client.post(API_NUCLEUS_TOKEN).form(&query).send().await {
++            Ok(response) => break response,
++            Err(err) => {
++                let err = err.without_url();
++                let reason = format!("{err:?}").to_ascii_lowercase();
++                if retries >= 2
++                    || !(err.is_connect() || err.is_timeout())
++                    || reason.contains("certificate")
++                    || reason.contains("unknownissuer")
++                {
++                    return Err(err.into());
++                }
++                retries += 1;
++                log::warn!("EA token exchange connection interrupted; retry {retries}/2");
++                tokio::time::sleep(std::time::Duration::from_secs(retries)).await;
++            }
++        }
++    };
+ 
+     let status = res.status();
+     let text = res.text().await?;
+@@ -139,15 +175,39 @@ pub async fn nucleus_connect_token_refresh(
+ 
+     let client = Client::builder()
+         .redirect(redirect::Policy::none())
++        .connect_timeout(std::time::Duration::from_secs(8))
++        .timeout(std::time::Duration::from_secs(20))
+         .build()?;
+-    let res = client.post(API_NUCLEUS_TOKEN).form(&query).send().await?;
++    let mut retries = 0;
++    let res = loop {
++        match client.post(API_NUCLEUS_TOKEN).form(&query).send().await {
++            Ok(response) => break response,
++            Err(err) => {
++                let err = err.without_url();
++                let reason = format!("{err:?}").to_ascii_lowercase();
++                if retries >= 2
++                    || !(err.is_connect() || err.is_timeout())
++                    || reason.contains("certificate")
++                    || reason.contains("unknownissuer")
++                {
++                    return Err(err.into());
++                }
++                retries += 1;
++                log::warn!("EA token refresh connection interrupted; retry {retries}/2");
++                tokio::time::sleep(std::time::Duration::from_secs(retries)).await;
++            }
++        }
++    };
+ 
+     let status = res.status();
+     let text = res.text().await?;
+     if status.is_client_error() || status.is_server_error() {
+         return Err(TokenRefreshError::API {
+-            error: text,
+-            refresh_token: refresh_token.to_owned(),
++            error: if text.contains("invalid_grant") {
++                "invalid_grant".to_owned()
++            } else {
++                status.to_string()
++            },
+         });
+     }
+ 
+diff --git a/maxima-lib/src/core/auth/storage.rs b/maxima-lib/src/core/auth/storage.rs
+index 3414d61..d30fa60 100644
+--- a/maxima-lib/src/core/auth/storage.rs
++++ b/maxima-lib/src/core/auth/storage.rs
+@@ -69,8 +69,8 @@ pub enum AuthError {
+     Header(String),
+     #[error("missing query")]
+     Query,
+-    #[error("invalid redirect or chain `{0:?}`")]
+-    InvalidRedirect(Option<String>),
++    #[error("invalid redirect or chain")]
++    InvalidRedirect,
+     #[error("manual EA/Maxima password login is not supported by this build; use the normal EA OAuth/Maxima session instead")]
+     ManualLoginUnsupported,
+ }
+@@ -133,7 +133,7 @@ impl AuthAccount {
+     async fn access_token(&mut self) -> Result<&str, TokenError> {
+         // If the key is expired (or is about to be), refresh
+         let secs_since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+-        if secs_since_epoch >= self.expires_at - 10 {
++        if secs_since_epoch >= self.expires_at.saturating_sub(10) {
+             self.refresh().await?;
+         }
+ 
+@@ -240,8 +240,8 @@ impl AuthStorage {
+         }
+ 
+         let data = fs::read_to_string(file)?;
+-        let mut storage: AuthStorage = toml::from_str::<AuthStorage>(&data).unwrap_or_else(|err| {
+-            log::error!("Failed to parse auth storage file: `{:?}`", err);
++        let mut storage: AuthStorage = toml::from_str::<AuthStorage>(&data).unwrap_or_else(|_| {
++            log::error!("Failed to parse auth storage file");
+             Self::default()
+         });
+ 
+@@ -249,17 +249,47 @@ impl AuthStorage {
+         Ok(Arc::new(Mutex::new(storage)))
+     }
+ 
++    pub fn reload_from_disk(&mut self) -> Result<(), AuthError> {
++        if !self.can_save {
++            return Ok(());
++        }
++
++        let file = maxima_dir()?.join(FILE);
++        if !file.exists() {
++            self.accounts.clear();
++            self.selected = None;
++            return Ok(());
++        }
++
++        let data = fs::read_to_string(file)?;
++        let loaded: AuthStorage = toml::from_str::<AuthStorage>(&data).unwrap_or_else(|_| {
++            log::error!("Failed to parse auth storage file");
++            Self::default()
++        });
++        self.accounts = loaded.accounts;
++        self.selected = loaded.selected;
++        Ok(())
++    }
++
+     pub fn save(&self) -> Result<(), TokenError> {
+         let file = maxima_dir()?.join(FILE);
++        if let Some(parent) = file.parent() {
++            fs::create_dir_all(parent)?;
++        }
+         fs::write(file, toml::to_string(&self)?)?;
+         Ok(())
+     }
+ 
+     pub async fn logged_in(&mut self) -> Result<bool, AuthError> {
+-        Ok(match self.current() {
++        self.reload_from_disk()?;
++        let valid = match self.current() {
+             Some(account) => account.validate().await?,
+             None => false,
+-        })
++        };
++        if valid {
++            self.save_if_dirty()?;
++        }
++        Ok(valid)
+     }
+ 
+     pub fn current(&mut self) -> Option<&mut AuthAccount> {
+diff --git a/maxima-lib/src/core/auth/token_info.rs b/maxima-lib/src/core/auth/token_info.rs
+index af94ca3..1092576 100644
+--- a/maxima-lib/src/core/auth/token_info.rs
++++ b/maxima-lib/src/core/auth/token_info.rs
+@@ -18,12 +18,32 @@ pub struct NucleusTokenInfo {
+ 
+ impl NucleusTokenInfo {
+     pub async fn fetch(client: &Client, access_token: &str) -> Result<Self, TokenError> {
+-        let res = client
+-            .get(API_NUCLEUS_TOKENINFO)
+-            .query(&[("access_token", access_token)])
+-            .send()
+-            .await?
+-            .error_for_status()?;
++        let mut retries = 0;
++        let res = loop {
++            match client
++                .get(API_NUCLEUS_TOKENINFO)
++                .query(&[("access_token", access_token)])
++                .timeout(std::time::Duration::from_secs(15))
++                .send()
++                .await
++            {
++                Ok(response) => break response.error_for_status().map_err(reqwest::Error::without_url)?,
++                Err(err) => {
++                    let err = err.without_url();
++                    let reason = format!("{err:?}").to_ascii_lowercase();
++                    if retries >= 2
++                        || !(err.is_connect() || err.is_timeout())
++                        || reason.contains("certificate")
++                        || reason.contains("unknownissuer")
++                    {
++                        return Err(err.into());
++                    }
++                    retries += 1;
++                    log::warn!("EA token info request interrupted; retry {retries}/2");
++                    tokio::time::sleep(std::time::Duration::from_secs(retries)).await;
++                }
++            }
++        };
+ 
+         let text = &res.text().await?;
+         Ok(serde_json::from_str(text)?)
+diff --git a/maxima-lib/src/core/background_service_win.rs b/maxima-lib/src/core/background_service_win.rs
+index 0a31d37..f9893d6 100644
+--- a/maxima-lib/src/core/background_service_win.rs
++++ b/maxima-lib/src/core/background_service_win.rs
+@@ -1,5 +1,7 @@
+-use log::debug;
+-use reqwest::StatusCode;
++use std::time::Duration;
++
++use log::{debug, warn};
++use reqwest::{Client, StatusCode};
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::core::error::BackgroundServiceClientError;
+@@ -16,6 +18,14 @@ pub struct ServiceLibraryInjectionRequest {
+     pub path: String,
+ }
+ 
++fn local_service_client() -> Result<Client, reqwest::Error> {
++    Client::builder()
++        .no_proxy()
++        .connect_timeout(Duration::from_secs(5))
++        .timeout(Duration::from_secs(15))
++        .build()
++}
++
+ pub async fn request_library_injection(
+     pid: u32,
+     path: &str,
+@@ -32,16 +42,25 @@ pub async fn request_library_injection(
+         pid,
+         path: path.to_owned(),
+     };
++    let payload = serde_json::to_string(request)?;
++    let client = local_service_client()?;
++    let url = format!("http://127.0.0.1:{}/inject_library", BACKGROUND_SERVICE_PORT);
+ 
+-    let client = reqwest::Client::new();
+-    let res = client
+-        .post(format!(
+-            "http://127.0.0.1:{}/inject_library",
+-            BACKGROUND_SERVICE_PORT
+-        ))
+-        .body(serde_json::to_string(request)?)
+-        .send()
+-        .await?;
++    let mut attempt = 0;
++    let res = loop {
++        match client.post(&url).body(payload.clone()).send().await {
++            Ok(res) => break res,
++            Err(err) if attempt < 4 && err.is_connect() => {
++                attempt += 1;
++                warn!(
++                    "Maxima background service not ready for injection; retry {}/4",
++                    attempt
++                );
++                tokio::time::sleep(Duration::from_millis(300)).await;
++            }
++            Err(err) => return Err(err.into()),
++        }
++    };
+     if res.status() != StatusCode::OK {
+         return Err(BackgroundServiceClientError::Request(res.text().await?));
+     }
+@@ -55,10 +74,28 @@ pub async fn request_registry_setup() -> Result<(), BackgroundServiceClientError
+         return Ok(());
+     }
+ 
+-    reqwest::get(format!(
+-        "http://127.0.0.1:{}/set_up_registry",
+-        BACKGROUND_SERVICE_PORT
+-    ))
+-    .await?;
++    let client = local_service_client()?;
++    let url = format!("http://127.0.0.1:{}/set_up_registry", BACKGROUND_SERVICE_PORT);
++    let mut attempt = 0;
++    let res = loop {
++        match client.get(&url).send().await {
++            Ok(res) => break res,
++            Err(err) if attempt < 5 && err.is_connect() => {
++                attempt += 1;
++                warn!(
++                    "Maxima background service not ready for registry setup; retry {}/5",
++                    attempt
++                );
++                tokio::time::sleep(Duration::from_millis(300)).await;
++            }
++            Err(err) => return Err(err.into()),
++        }
++    };
++
++    let status = res.status();
++    let body = res.text().await?;
++    if status != StatusCode::OK || body.starts_with("Error:") {
++        return Err(BackgroundServiceClientError::Request(body));
++    }
+     Ok(())
+ }
+diff --git a/maxima-lib/src/core/cache.rs b/maxima-lib/src/core/cache.rs
+index b8c290d..76c739a 100644
+--- a/maxima-lib/src/core/cache.rs
++++ b/maxima-lib/src/core/cache.rs
+@@ -36,4 +36,12 @@ impl<K: Eq + Hash + Sync + Send + 'static> DynamicCache<K> {
+             Some(cached) => Some((*cached.downcast::<T>().unwrap()).clone()),
+         }
+     }
++
++    pub fn invalidate<Q>(&self, key: &Q)
++    where
++        K: Borrow<Q>,
++        Q: Hash + Eq + ?Sized,
++    {
++        self.cache.invalidate(key);
++    }
+ }
+diff --git a/maxima-lib/src/core/mod.rs b/maxima-lib/src/core/mod.rs
+index 88ff044..079f59b 100644
+--- a/maxima-lib/src/core/mod.rs
++++ b/maxima-lib/src/core/mod.rs
+@@ -250,6 +250,10 @@ impl Maxima {
+         }
+     }
+ 
++    pub fn clear_user_cache(&self) {
++        self.request_cache.invalidate("user_player");
++    }
++
+     pub async fn local_user(&self) -> Result<ServiceUser, ServiceLayerError> {
+         if let Some(user) = self.dummy_local_user.clone() {
+             return Ok(user);
 diff --git a/maxima-lib/src/lsx/request/license.rs b/maxima-lib/src/lsx/request/license.rs
 index 757bda9..f193aa0 100644
 --- a/maxima-lib/src/lsx/request/license.rs
@@ -188,10 +685,27 @@ index 4b8b895..8332277 100644
          &license,
          state,
 diff --git a/maxima-lib/src/util/registry.rs b/maxima-lib/src/util/registry.rs
-index 624fc0d..07942f1 100644
+index 624fc0d..e1e32ca 100644
 --- a/maxima-lib/src/util/registry.rs
 +++ b/maxima-lib/src/util/registry.rs
-@@ -248,7 +248,16 @@ pub fn read_game_path(name: &str) -> Result<PathBuf, RegistryError> {
+@@ -94,8 +94,14 @@ pub fn check_registry_validity() -> Result<(), RegistryError> {
+     }
+ 
+     let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
+-    let qrc = hkcr.open_subkey("qrc");
+-    if qrc.is_err() {
++    let qrc_command = hkcr
++        .open_subkey("qrc\\shell\\open\\command")
++        .map_err(|_| RegistryError::InvalidQrcProtocol)?;
++    let command: String = qrc_command
++        .get_value("")
++        .map_err(|_| RegistryError::InvalidQrcProtocol)?;
++    let expected_command = format!("\"{}\" \"%1\"", bootstrap_path()?.safe_str()?);
++    if !command.eq_ignore_ascii_case(&expected_command) {
+         return Err(RegistryError::InvalidQrcProtocol);
+     }
+ 
+@@ -248,7 +254,16 @@ pub fn read_game_path(name: &str) -> Result<PathBuf, RegistryError> {
  
  #[cfg(windows)]
  pub fn bootstrap_path() -> std::result::Result<PathBuf, NativeError> {
@@ -210,10 +724,21 @@ index 624fc0d..07942f1 100644
  
  #[cfg(windows)]
 diff --git a/maxima-lib/src/util/service_win.rs b/maxima-lib/src/util/service_win.rs
-index 453d474..af70530 100644
+index 453d474..4a51ffb 100644
 --- a/maxima-lib/src/util/service_win.rs
 +++ b/maxima-lib/src/util/service_win.rs
-@@ -18,8 +18,8 @@ use windows_service::service::{
+@@ -1,7 +1,8 @@
+-use log::{debug, info};
++use log::{debug, info, warn};
+ use std::ffi::{CString, OsStr, OsString};
+ use std::path::PathBuf;
+-use std::time::Duration;
++use std::thread;
++use std::time::{Duration, Instant};
+ use widestring::U16CString;
+ use winapi::shared::sddl::{
+     ConvertSecurityDescriptorToStringSecurityDescriptorW,
+@@ -18,8 +19,8 @@ use windows_service::service::{
  use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
  
  use super::BackgroundServiceControlError;
@@ -224,7 +749,67 @@ index 453d474..af70530 100644
  use is_elevated::is_elevated;
  
  pub const SERVICE_NAME: &str = "MaximaBackgroundService";
-@@ -286,5 +286,5 @@ fn service_manager(create: bool) -> Result<ServiceManager, BackgroundServiceCont
+@@ -55,15 +56,29 @@ pub fn register_service() -> Result<(), BackgroundServiceControlError> {
+         info!("Updating existing service...");
+ 
+         let state = service.query_status()?.current_state;
+-        if state == ServiceState::Running {
+-            let result = service.stop();
+-            if result.is_err() {
+-                // Noop
++        if state != ServiceState::Stopped {
++            if state == ServiceState::Running || state == ServiceState::StartPending {
++                if let Err(err) = service.stop() {
++                    warn!("Failed to request existing Maxima service stop: {}", err);
++                }
++            }
++
++            let stop_deadline = Instant::now() + Duration::from_secs(15);
++            while Instant::now() < stop_deadline {
++                if service.query_status()?.current_state == ServiceState::Stopped {
++                    break;
++                }
++                thread::sleep(Duration::from_millis(100));
+             }
+         }
+ 
+         service.change_config(&service_info)?;
+-        service.start(&[OsStr::new("")])?;
++        unsafe { init_service_security()? };
++        if let Err(err) = service.start(&[OsStr::new("")]) {
++            if service.query_status()?.current_state != ServiceState::Running {
++                return Err(err.into());
++            }
++        }
+         return Ok(());
+     }
+ 
+@@ -235,10 +250,20 @@ pub fn is_service_running() -> Result<bool, BackgroundServiceControlError> {
+ pub async fn start_service() -> Result<(), BackgroundServiceControlError> {
+     let service_manager = service_manager(false)?;
+ 
+-    let service_result =
+-        service_manager.open_service(OsString::from(SERVICE_NAME), ServiceAccess::START)?;
+-
+-    service_result.start(&[OsStr::new("")])?;
++    let service_result = service_manager.open_service(
++        OsString::from(SERVICE_NAME),
++        ServiceAccess::START | ServiceAccess::QUERY_STATUS,
++    )?;
++
++    let state = service_result.query_status()?.current_state;
++    if state != ServiceState::Running && state != ServiceState::StartPending {
++        if let Err(err) = service_result.start(&[OsStr::new("")]) {
++            let after = service_result.query_status()?.current_state;
++            if after != ServiceState::Running && after != ServiceState::StartPending {
++                return Err(err.into());
++            }
++        }
++    }
+ 
+     while !is_service_running()? {
+         tokio::time::sleep(Duration::from_millis(100)).await;
+@@ -286,5 +311,5 @@ fn service_manager(create: bool) -> Result<ServiceManager, BackgroundServiceCont
  }
  
  fn service_path() -> Result<PathBuf, NativeError> {

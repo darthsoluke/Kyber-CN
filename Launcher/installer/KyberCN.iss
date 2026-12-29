@@ -21,9 +21,9 @@
 [Setup]
 AppId=KyberCN.Win64
 AppName={#Name}
-AppVersion=2.0.0-rc.12
-AppVerName=KyberCN 2.0 RC12
-VersionInfoVersion=2.0.0.12
+AppVersion=2.0.0-rc.13
+AppVerName=KyberCN 2.0 RC13
+VersionInfoVersion=2.0.0.13
 AppPublisher=KyberCN
 AppPublisherURL={#Repo}
 AppSupportURL={#Repo}/issues
@@ -39,7 +39,7 @@ AllowNoIcons=yes
 SetupIconFile=..\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#Exe}
 OutputDir=..\..\artifacts
-OutputBaseFilename=KyberCN-2.0.0-rc12-Setup-Win64
+OutputBaseFilename=KyberCN-2.0.0-rc13-Setup-Win64
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern

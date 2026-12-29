@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -13,10 +14,38 @@ class _Client extends Fake implements Process {
   bool killed = false;
 
   @override
+  Stream<List<int>> get stdout => Stream.value(
+    utf8.encode(
+      '[Kyber_udp_26100] start proxy success\n[Kyber_udp_25249] start proxy success\n',
+    ),
+  );
+  @override
+  Stream<List<int>> get stderr => const Stream.empty();
+
+  @override
   Future<int> get exitCode => exit.future;
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) => killed = true;
+}
+
+class _StreamingClient extends _Client {
+  final out = StreamController<List<int>>();
+  final err = StreamController<List<int>>();
+
+  void emitOut(String line) => out.add(utf8.encode('$line\n'));
+  void emitErr(String line) => err.add(utf8.encode('$line\n'));
+
+  @override
+  Stream<List<int>> get stdout => out.stream;
+
+  @override
+  Stream<List<int>> get stderr => err.stream;
+
+  Future<void> closeStreams() async {
+    await out.close();
+    await err.close();
+  }
 }
 
 class _Api extends SakuraFrpApiService {
@@ -141,6 +170,7 @@ void main() {
     final client = _Client();
     List<int>? startedIds;
     final ctl = PublicInviteController(
+      verifyEndpoint: (_) async => true,
       startClient: (_, ids) async {
         startedIds = ids;
         api.current = tunnels(2);
@@ -183,6 +213,7 @@ void main() {
     final api = _Api()..current = tunnels(0);
     final clients = <_Client>[];
     final ctl = PublicInviteController(
+      verifyEndpoint: (_) async => true,
       startClient: (_, ids) async {
         api.current = tunnels(2);
         clients.add(_Client());
@@ -210,6 +241,139 @@ void main() {
     expect(ctl.endpoint, isNull);
     expect(clients.last.killed, isTrue);
     clients.last.exit.complete(0);
+    await tester.pump();
+  });
+
+  test(
+    'client arguments and environment disable proxies and watch launcher',
+    () {
+      final args = PublicInviteController.clientArguments(watchPid: 4321);
+      expect(
+        args,
+        containsAllInOrder([
+          '-n',
+          '--disable_log_color',
+          '--proxy',
+          'none',
+          '--watch',
+          '4321',
+        ]),
+      );
+
+      final env = PublicInviteController.buildClientEnvironment(
+        {
+          'SystemRoot': r'C:\Windows',
+          'HTTP_PROXY': 'http://127.0.0.1:7890',
+          'https_proxy': 'http://127.0.0.1:7890',
+          'ALL_PROXY': 'socks5://127.0.0.1:7891',
+          'NO_PROXY': 'localhost',
+          'KYBER_API_TOKEN': 'private',
+          'natfrp_token': 'old',
+          'MAXIMA_CREDENTIALS': 'private',
+        },
+        token: 'secret-token',
+        ids: [101, 202],
+      );
+      expect(env['SystemRoot'], r'C:\Windows');
+      expect(env['NATFRP_TOKEN'], 'secret-token');
+      expect(env['NATFRP_TARGET'], '101,202');
+      expect(env.values, isNot(contains('private')));
+      expect(env.values, isNot(contains('old')));
+      expect(
+        env.keys.map((k) => k.toLowerCase()),
+        isNot(contains('http_proxy')),
+      );
+      expect(
+        env.keys.map((k) => k.toLowerCase()),
+        isNot(contains('https_proxy')),
+      );
+      expect(
+        env.keys.map((k) => k.toLowerCase()),
+        isNot(contains('all_proxy')),
+      );
+      expect(env.keys.map((k) => k.toLowerCase()), isNot(contains('no_proxy')));
+      expect(
+        PublicInviteController.sanitizeClientLog(
+          'token=secret-token ok',
+          'secret-token',
+        ),
+        'token=<redacted> ok',
+      );
+    },
+  );
+
+  testWidgets(
+    'requires both managed tunnels to start and pass endpoint verification',
+    (
+      tester,
+    ) async {
+      final api = _Api()..current = tunnels(0);
+      final client = _StreamingClient();
+      var reachable = false;
+      final ctl = PublicInviteController(
+        startClient: (_, ids) async {
+          // Simulate external SakuraFRP API showing online before our frpc starts proxies.
+          api.current = tunnels(2);
+          return client;
+        },
+        verifyEndpoint: (_) async => reachable,
+      );
+      addTearDown(() async {
+        ctl.dispose();
+        await client.closeStreams();
+      });
+
+      final work = ctl.connect(plan, 'secret', api);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      // API says online, but our frpc has not reported start proxy success yet.
+      expect(ctl.phase, InvitePhase.connecting);
+
+      // Only one tunnel confirmed -> still connecting.
+      client.emitOut('[Kyber_udp_26100] 隧道启动成功');
+      client.emitOut('[Kyber_udp_26100] 隧道启动成功');
+      client.emitOut('[Kyber_udp_252490] start proxy success');
+      await tester.pump(const Duration(seconds: 2));
+      expect(ctl.phase, InvitePhase.connecting);
+
+      // Both tunnels confirmed, but end-to-end UDP verification still failing.
+      client.emitOut('[Kyber_udp_25249] start proxy success');
+      await tester.pump(const Duration(seconds: 2));
+      expect(ctl.phase, InvitePhase.connecting);
+
+      // End-to-end probe succeeds -> transitions to online.
+      reachable = true;
+      await tester.pump(const Duration(seconds: 2));
+      await work;
+      expect(ctl.phase, InvitePhase.online);
+      expect(ctl.endpoint!.gamePort, 26105);
+      ctl.disconnect();
+      client.exit.complete(0);
+      await tester.pump();
+    },
+  );
+
+  testWidgets('fails fast on frpc proxy conflict output', (tester) async {
+    final api = _Api()..current = tunnels(0);
+    final client = _StreamingClient();
+    final ctl = PublicInviteController(
+      startClient: (_, ids) async => client,
+      verifyEndpoint: (_) async => true,
+    );
+    addTearDown(() async {
+      ctl.dispose();
+      await client.closeStreams();
+    });
+
+    final work = ctl.connect(plan, 'secret', api);
+    await tester.pump();
+    client.emitErr('E [Kyber_udp_26100] 当前隧道已在线, 请勿重复开启');
+    await tester.pump();
+    expect(ctl.phase, InvitePhase.failed);
+    expect(ctl.errorKey, 'invite.tunnelInUse');
+    expect(client.killed, isTrue);
+    client.exit.complete(1);
+    await work;
     await tester.pump();
   });
 }

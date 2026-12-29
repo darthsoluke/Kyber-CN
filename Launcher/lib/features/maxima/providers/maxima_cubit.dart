@@ -190,7 +190,6 @@ class MaximaCubit extends Cubit<MaximaState> {
 
   Future<void> requestLogin({
     bool skipMaximaCheck = false,
-    bool retryInvalidGrant = true,
   }) async {
     if (_loggingIn) {
       return Future.error('Already logging in');
@@ -223,6 +222,7 @@ class MaximaCubit extends Cubit<MaximaState> {
       if (state.status != .loaded || state.loggedIn) return;
     }
 
+    if (isClosed || _loggingIn) return;
     _loggingIn = true;
     ServicePlayer? servicePlayer;
     try {
@@ -307,8 +307,6 @@ class MaximaCubit extends Cubit<MaximaState> {
         Preferences.customization.activeColor = kActiveColor;
       }
 
-      _loggingIn = false;
-
       await startRtmConnection();
 
       logger.info('Initialized');
@@ -317,7 +315,8 @@ class MaximaCubit extends Cubit<MaximaState> {
         sl.registerSingleton<SearchService>(SearchService(eaToken: authToken));
       }
 
-      _updateTimer ??= Timer.periodic(
+      _updateTimer?.cancel();
+      _updateTimer = Timer.periodic(
         const Duration(minutes: 5),
         (_) async {
           logger.info('Validating session...');
@@ -328,22 +327,13 @@ class MaximaCubit extends Cubit<MaximaState> {
       return;
     } on Object catch (e, s) {
       _updateTimer?.cancel();
-      Logger('maxima').severe('Error logging in:', e, s);
+      _updateTimer = null;
+      logger.severe('Login failed (${e.runtimeType})', null, s);
       if (e is AnyhowException) {
-        if (e.message.contains('"error":"invalid_grant"')) {
-          logger.severe('Invalid grant... Logging out');
-          _loggingIn = false;
-
-          final authFile = File(
-            "${Platform.environment['APPDATA']}\\ArmchairDevelopers\\Maxima\\data\\auth.toml",
-          );
-          if (retryInvalidGrant && authFile.existsSync()) {
-            authFile.deleteSync();
-            return requestLogin(
-              skipMaximaCheck: skipMaximaCheck,
-              retryInvalidGrant: false,
-            );
-          }
+        final lowerMsg = e.message.toLowerCase();
+        if (lowerMsg.contains('invalid_grant') ||
+            lowerMsg.contains('invalid redirect')) {
+          logger.warning('EA authorization expired. Request a fresh sign-in.');
           return emit(
             MaximaState(
               status: MaximaStatus.error,

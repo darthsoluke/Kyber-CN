@@ -171,6 +171,7 @@ class LanServerDiscoveryService {
       ],
       timeout: timeout,
       mode: _DiscoveryMode.endpoint,
+      expectedGamePort: expectedGamePort,
     );
 
     if (servers.isEmpty) {
@@ -180,12 +181,7 @@ class LanServerDiscoveryService {
       );
     }
 
-    final server = expectedGamePort == null
-        ? servers.first
-        : servers.firstWhere(
-            (s) => s.port == expectedGamePort,
-            orElse: () => servers.first,
-          );
+    final server = servers.first;
     _logger.info(
       'DIRECT_STAGE[discovery.host.finished] '
       'id=${server.id} ip=${server.ip} port=${server.port} '
@@ -214,7 +210,7 @@ class LanServerDiscoveryService {
       host: endpoint.host,
       metadataPort: endpoint.metadataPort,
       gamePort: endpoint.gamePort,
-      source: endpoint.source,
+      source: endpoint.httpMetadata ? 'invite_http' : endpoint.source,
       publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
     );
     if (endpoint.modMirror != null) {
@@ -352,6 +348,7 @@ class LanServerDiscoveryService {
     required List<_ProbeTarget> targets,
     required Duration timeout,
     required _DiscoveryMode mode,
+    int? expectedGamePort,
     String? externalAddress,
     int? externalGamePort,
     String externalStage = 'direct',
@@ -360,7 +357,9 @@ class LanServerDiscoveryService {
     RawDatagramSocket? socket;
     StreamSubscription<RawSocketEvent>? subscription;
     final discovered = <String, Server>{};
-    final direct = mode == _DiscoveryMode.endpoint && targets.length == 1;
+    final direct =
+        mode == _DiscoveryMode.endpoint &&
+        (targets.length == 1 || expectedGamePort != null);
     final received = Completer<void>();
     final probeNonce = _newProbeNonce();
 
@@ -418,6 +417,10 @@ class LanServerDiscoveryService {
             }
 
             final rawModSync = decoded['modSync'];
+            if (expectedGamePort != null &&
+                decoded['port'] != expectedGamePort) {
+              continue;
+            }
             final modSyncEnabled =
                 rawModSync is Map && rawModSync['enabled'] == true;
             if (modSyncEnabled && decoded['probeNonce'] != probeNonce) {
@@ -508,9 +511,11 @@ class LanServerDiscoveryService {
       }
 
       if (direct) {
-        final target = targets.single;
-        final retry = Timer(timeout ~/ 3, () {
-          discoverySocket.send(correlatedProbe, target.address, target.port);
+        final retry = Timer.periodic(timeout ~/ 3, (_) {
+          if (received.isCompleted) return;
+          for (final target in targets) {
+            discoverySocket.send(correlatedProbe, target.address, target.port);
+          }
         });
         try {
           await received.future.timeout(timeout, onTimeout: () {});

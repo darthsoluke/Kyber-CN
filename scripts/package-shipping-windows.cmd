@@ -100,6 +100,8 @@ if "%DO_CLEAN%"=="1" (
 
 echo.
 echo === [3/6] Build and stage Launcher plus dedicated runtime ===
+rem Let Windows PowerShell use its own modules even when launched from pwsh.
+set "PSModulePath="
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\build-launcher-shipping-windows.ps1" -Configuration "%CONFIGURATION%" -NoZip
 if errorlevel 1 (
     echo ERROR: Shipping build failed.

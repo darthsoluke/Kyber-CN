@@ -42,31 +42,17 @@ class MapHelper {
       return [];
     }
 
-    return mode.maps.map((e) {
-      final override = mode.mapOverrides?.firstWhere(
-        (x) => x.map == e,
-        orElse: () => MapOverride(map: '', name: ''),
-      );
-      if (override != null && override.name != '') {
-        return KyberMap(map: override.map, name: override.name);
-      }
-      return KyberMap(
-        map: e,
-        name:
-            KyberMapService.maps.firstWhere(
-              (element) => element['map'] == e,
-            )['name'] ??
-            '',
-      );
-    }).toList();
+    return [
+      for (final id in mode.maps) KyberMap(map: id, name: getMapName(mode, id)),
+    ];
   }
 
   static String getMapName(Mode mode, String map) {
-    if (mode.mapOverrides != null &&
-        mode.mapOverrides!.where((x) => x.map == map).isNotEmpty) {
-      return mode.mapOverrides!.firstWhere((x) => x.map == map).name;
-    }
-
-    return KyberMapService.maps.firstWhere((x) => x['map'] == map)['name']!;
+    final custom = mode.mapOverrides?.firstWhereOrNull((x) => x.map == map);
+    if (custom != null && custom.name.isNotEmpty) return custom.name;
+    return KyberMapService.maps.firstWhereOrNull(
+          (x) => x['map'] == map,
+        )?['name'] ??
+        map;
   }
 }

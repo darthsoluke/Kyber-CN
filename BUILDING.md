@@ -1,8 +1,8 @@
 # Building KYBER
 
-## KyberCN Win64 installer (RC12)
+## KyberCN Win64 installer (RC13)
 
-Start with a recursive RC12 source checkout and the Windows toolchain below.
+Start with a recursive RC13 source checkout and the Windows toolchain below.
 For clean Maxima submodules, apply the bundled patches once:
 
 ```powershell

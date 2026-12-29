@@ -2,6 +2,7 @@
 
 #include <Network/SocketManager.h>
 
+#include <charconv>
 #include <string>
 #include <algorithm>
 
@@ -41,33 +42,38 @@ void SocketManager::Destroy()
 
 void SocketManager::Close(UDPSocket* socket)
 {
-    KYBER_LOG(Debug, "Closing socket");
-    if (!m_sockets.empty())
-    {
-        m_sockets.remove(socket);
-    }
+    if (!socket) return;
+    const auto it = std::find(m_sockets.begin(), m_sockets.end(), socket);
+    if (it == m_sockets.end()) return;
+    m_sockets.erase(it);
+    socket->Close();
 }
 
 UDPSocket* SocketManager::Listen(const char* name, bool blocking)
 {
-    auto* socket = new UDPSocket(this, m_direction, m_info);
-
+    if (!name) return nullptr;
     std::string addressAndPort = name;
-    std::string address = addressAndPort.substr(0, addressAndPort.find(':'));
+    const auto separator = addressAndPort.find(':');
+    if (separator == std::string::npos) return nullptr;
+    std::string address = addressAndPort.substr(0, separator);
     if (address.empty())
     {
         address = "0.0.0.0";
     }
 
-    std::string port = addressAndPort.substr(addressAndPort.find(':') + 1);
-    if (port.empty() || !std::all_of(port.begin(), port.end(), ::isdigit))
+    const char* end = name + addressAndPort.size();
+    uint16_t port = 0;
+    auto parsed = std::from_chars(name + separator + 1, end, port);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
     {
         KYBER_LOG(Error, "Invalid port number");
         return nullptr;
     }
 
-    if (!socket->Listen(SocketAddr(address.c_str(), std::stoi(port)), blocking))
+    auto* socket = new UDPSocket(this, m_direction, m_info);
+    if (!socket->Listen(SocketAddr(address.c_str(), port), blocking))
     {
+        delete socket;
         KYBER_LOG(Error, "Listen failed " << address << ":" << port);
         return nullptr;
     }

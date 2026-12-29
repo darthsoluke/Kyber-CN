@@ -4,6 +4,7 @@
 
 #include <EASTL/map.h>
 #include <EASTL/string.h>
+#include <mutex>
 
 namespace Kyber
 {
@@ -14,5 +15,6 @@ public:
 
     typedef eastl::map<eastl::string, eastl::string> DebugContextData;
     static DebugContextData s_debugContextData;
+    static std::mutex s_debugContextDataMutex;
 };
 } // namespace Kyber

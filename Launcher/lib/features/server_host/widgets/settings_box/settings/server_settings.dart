@@ -326,7 +326,11 @@ class _ExternalBfiiHostControlPanel extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
-            _ExternalDedicatedServerMetadata(state: state),
+            if (state.isRunning && state.port != null)
+              _ExternalDedicatedServerMetadata(
+                key: ValueKey((state.startedAt, state.port)),
+                state: state,
+              ),
             const SizedBox(height: 10),
             KyberSectionDropdown(
               title: l10n.text('host.dedicatedControl.logs'),
@@ -442,7 +446,7 @@ class _ExternalBfiiHostControlPanel extends StatelessWidget {
 }
 
 class _ExternalDedicatedServerMetadata extends StatefulWidget {
-  const _ExternalDedicatedServerMetadata({required this.state});
+  const _ExternalDedicatedServerMetadata({required this.state, super.key});
 
   final ExternalDedicatedHostState state;
   @override
@@ -458,6 +462,7 @@ class _RoomAddresses extends State<_ExternalDedicatedServerMetadata> {
   Future<void> _exportMods() async {
     final state = widget.state;
     if (exporting || !state.isRunning) return;
+    final l10n = context.l10n;
     bool active() =>
         mounted &&
         widget.state.isRunning &&
@@ -494,7 +499,7 @@ class _RoomAddresses extends State<_ExternalDedicatedServerMetadata> {
           );
       if (active())
         NotificationService.success(
-          message: context.l10n.text(
+          message: l10n.text(
             'pack.exported',
             params: {'path': output.path},
           ),
@@ -524,13 +529,7 @@ class _RoomAddresses extends State<_ExternalDedicatedServerMetadata> {
               metadataPort: widget.state.discoveryPort,
               timeout: const Duration(milliseconds: 900),
             )
-          : await discovery.discoverExternalEndpoint(
-              host: endpoint.host,
-              metadataPort: endpoint.metadataPort,
-              gamePort: endpoint.gamePort,
-              source: endpoint.httpMetadata ? 'invite_http' : 'invite',
-              publicModSyncBaseUrl: endpoint.modSyncBaseUrl,
-            );
+          : await discovery.discoverSakuraEndpoint(endpoint);
       bool current() =>
           mounted &&
           widget.state.isRunning &&

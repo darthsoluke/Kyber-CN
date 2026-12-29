@@ -31,20 +31,20 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
   }
 
   void createCollection({List<FrostyMod>? initialMods}) {
+    final seen = <String>{};
     emit(
       CollectionEditorState(
         editing: true,
         selectedCollection: ModCollectionMetaData(
           localId: const Uuid().v4(),
           title: 'New Collection',
-          mods: [],
+          mods: [
+            for (final mod in initialMods ?? const <FrostyMod>[])
+              if (seen.add(modPathKey(mod.filename))) mod.toCollectionMod(),
+          ],
         ),
       ),
     );
-
-    if (initialMods != null) {
-      initialMods.forEach(addMod);
-    }
   }
 
   bool containsMod(FrostyMod mod) {
@@ -136,7 +136,13 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
       return;
     }
 
-    if (newIndex == oldIndex) return;
+    if (oldIndex < 0 ||
+        oldIndex >= collection.mods.length ||
+        newIndex < 0 ||
+        newIndex > collection.mods.length ||
+        newIndex == oldIndex ||
+        newIndex == oldIndex + 1)
+      return;
     if (newIndex > oldIndex) {
       newIndex -= 1;
     }
@@ -152,6 +158,7 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
       return;
     }
 
+    if (index < 0 || index >= collection.mods.length) return;
     collection.mods.removeAt(index);
     emit(CollectionEditorState(selectedCollection: collection, editing: true));
   }
@@ -205,7 +212,9 @@ class CollectionEditorCubit extends Cubit<CollectionEditorState> {
       collection.localId,
       collection.copyWith(mods: List.of(collection.mods)),
     );
-    if (!isClosed) emit(CollectionEditorState(selectedCollection: collection));
+    if (!isClosed && identical(collection, state.selectedCollection)) {
+      emit(CollectionEditorState(selectedCollection: collection));
+    }
   }
 }
 

@@ -7,6 +7,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:kyber_collection/kyber_collection.dart';
 import 'package:kyber_launcher/core/config/colors.dart';
+import 'package:kyber_launcher/core/i18n/localization.dart';
 import 'package:kyber_launcher/core/services/notification_service.dart';
 import 'package:kyber_launcher/features/frosty/helper/frosty_collection_writer.dart';
 import 'package:kyber_launcher/gen/fonts.gen.dart';
@@ -61,7 +62,7 @@ class _CreateFrostyCollectionState extends State<CreateFrostyCollection> {
                             type: FileType.custom,
                           );
 
-                          if (result == null) {
+                          if (result == null || !mounted) {
                             return;
                           }
 
@@ -84,6 +85,7 @@ class _CreateFrostyCollectionState extends State<CreateFrostyCollection> {
                             paths as List<dynamic>,
                           );
 
+                          if (!mounted) return;
                           String? mostCommonCategory;
                           if (loadedMods.isNotEmpty) {
                             final categories = loadedMods
@@ -113,12 +115,7 @@ class _CreateFrostyCollectionState extends State<CreateFrostyCollection> {
                       KyberButton(
                         text: 'EXPORT',
                         onPressed: () async {
-                          //final targetFile = await FilePicker.platform.saveFile(
-                          //  dialogTitle: 'Save collection',
-                          //  allowedExtensions: ['fbcollection'],
-                          //  fileName: 'collection.fbcollection',
-                          //  type: FileType.custom,
-                          //);
+                          if (mods.isEmpty) return;
                           final targetFileZip = await FilePicker.platform
                               .saveFile(
                                 dialogTitle: 'Save collection',
@@ -126,6 +123,7 @@ class _CreateFrostyCollectionState extends State<CreateFrostyCollection> {
                                 fileName: 'collection.zip',
                                 type: FileType.custom,
                               );
+                          if (targetFileZip == null || !context.mounted) return;
                           final paths = mods.map((e) => e.filename).toList();
 
                           final data = FrostyCollectionWriter(
@@ -152,9 +150,8 @@ class _CreateFrostyCollectionState extends State<CreateFrostyCollection> {
                             context: context,
                             builder: (_) => _ExportCollectionDialog(
                               filePaths: paths,
-                              targetFile: targetFileZip!,
+                              targetFile: targetFileZip,
                               collectionData: data,
-                              title: nameController.text,
                             ),
                           );
                         },
@@ -435,13 +432,10 @@ class _ExportCollectionDialog extends StatefulWidget {
     required this.filePaths,
     required this.targetFile,
     required this.collectionData,
-    required this.title,
-    super.key,
   });
 
   final List<String> filePaths;
   final String targetFile;
-  final String title;
   final Uint8List collectionData;
 
   @override
@@ -450,46 +444,49 @@ class _ExportCollectionDialog extends StatefulWidget {
 }
 
 class _ExportCollectionDialogState extends State<_ExportCollectionDialog> {
-  late (int, int) progress;
+  int current = 0;
 
   @override
   void initState() {
-    /*progress = (1, widget.filePaths.length);
-    print(widget.filePaths);
-    compress(filePaths: widget.filePaths, targetFile: widget.targetFile).listen((event) {
-      print(event);
-      if (event.$2 - 1 == event.$1) {
-        Navigator.of(context).pop();
-        return;
-      }
+    super.initState();
+    Timer.run(_export);
+  }
 
-      setState(() {
-        progress = event;
-      });
-    });*/
-    progress = (0, widget.filePaths.length - 1);
-    Timer.run(() async {
-      final encoder = ZipFileEncoder()
-        ..create(widget.targetFile)
-        ..addArchiveFile(
+  Future<void> _export() async {
+    Directory? stage;
+    try {
+      final target = File(widget.targetFile);
+      stage = await target.parent.createTemp('.kyber-export-');
+      final archive = File(p.join(stage.path, 'collection.zip'));
+      final names = <String>{};
+      final encoder = ZipFileEncoder()..create(archive.path);
+      try {
+        encoder.addArchiveFile(
           ArchiveFile.bytes(
-            '${widget.title}.fbcollection',
+            '${p.basenameWithoutExtension(target.path)}.fbcollection',
             widget.collectionData,
           ),
         );
-
-      for (final file in widget.filePaths) {
-        print('Adding file: $file');
-        await encoder.addFile(File(file));
-        setState(() {
-          progress = (progress.$1 + 1, progress.$2);
-        });
+        for (final path in widget.filePaths) {
+          if (!mounted) return;
+          final name = p.basename(path);
+          if (!names.add(name.toLowerCase())) throw const FormatException();
+          await encoder.addFile(File(path), name);
+          if (mounted) setState(() => current++);
+        }
+      } finally {
+        await encoder.close();
       }
-
-      await encoder.close();
-      Navigator.of(context).pop();
-    });
-    super.initState();
+      if (mounted) await archive.rename(target.path);
+    } on Object {
+      if (mounted)
+        NotificationService.error(
+          message: context.l10n.text('pack.archiveFailed'),
+        );
+    } finally {
+      if (mounted) Navigator.of(context).pop();
+      if (stage != null) await stage.delete(recursive: true);
+    }
   }
 
   @override
@@ -501,9 +498,10 @@ class _ExportCollectionDialogState extends State<_ExportCollectionDialog> {
         children: [
           Text('Exporting collection...'),
           ProgressBar(
-            value: ((progress.$1) / progress.$2) * 100,
+            value: current / widget.filePaths.length * 100,
           ),
-          Text(p.basename(widget.filePaths[progress.$1])),
+          if (current < widget.filePaths.length)
+            Text(p.basename(widget.filePaths[current])),
         ],
       ),
     );

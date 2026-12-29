@@ -196,6 +196,11 @@ class ModPackageService {
   }) async {
     if (!InternetAddress(server.ip).isLoopback)
       throw ArgumentError('Local room required');
+    final base = await library.resolveSymbolicLinks();
+    final exportPath = await destination.resolveSymbolicLinks();
+    if (p.equals(base, exportPath) || p.isWithin(base, exportPath)) {
+      throw const DirectModSyncException('Export inside mod library');
+    }
     final manifest = await sync.fetchManifest(server);
     if (manifest == null)
       throw const DirectModSyncException('Missing package manifest');
@@ -204,6 +209,7 @@ class ModPackageService {
     );
     if (await dir.exists())
       throw const FileSystemException('Package already exists');
+    if (!active()) throw const DirectModSyncException('Mod export cancelled');
     final tmp = await destination.createTemp('.kyber-import-');
     final client = Dio(
       BaseOptions(
@@ -235,6 +241,7 @@ class ModPackageService {
       await File(
         p.join(tmp.path, 'manifest.json'),
       ).writeAsBytes(sync.manifestBytes, flush: true);
+      if (!active()) throw const DirectModSyncException('Mod export cancelled');
       return await tmp.rename(dir.path);
     } finally {
       client.close(force: true);

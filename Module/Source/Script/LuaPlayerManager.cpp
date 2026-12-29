@@ -64,8 +64,11 @@ static int CreatePlayerFunc(lua_State* L)
     }
     const char* playerName = luaL_checkstring(L, 1);
 
+    auto* context = g_program->m_server->GetServerGameContext();
+    if (!context || !context->serverPlayerManager) return 0;
     ServerPlayer* player = ServerPlayerManager_createPlayer(
-        g_program->m_server->GetServerGameContext()->serverPlayerManager, 0, playerName, LocalPlayerId_Invalid, 0xFFFFFFFF, false, false);
+        context->serverPlayerManager, 0, playerName, LocalPlayerId_Invalid, 0xFFFFFFFF, false, false);
+    if (!player) return 0;
 
     player->SetTeam(2);
 
@@ -81,7 +84,9 @@ static int GetPlayerFunc(lua_State* L)
     }
     const char* playerName = luaL_checkstring(L, 1);
 
-    ServerPlayer* player = g_program->m_server->GetServerGameContext()->serverPlayerManager->GetPlayer(playerName);
+    auto* context = g_program->m_server->GetServerGameContext();
+    if (!context || !context->serverPlayerManager) return 0;
+    ServerPlayer* player = context->serverPlayerManager->GetPlayer(playerName);
     if (player == nullptr)
     {
         lua_pushnil(L);
@@ -97,7 +102,7 @@ static int GetPlayerFunc(lua_State* L)
 static int GetPlayersFunc(lua_State* L)
 {
     const ServerGameContext* serverGameContext = g_program->m_server->GetServerGameContext();
-    if (serverGameContext == nullptr)
+    if (!serverGameContext || !serverGameContext->serverPlayerManager)
     {
         lua_pushnil(L);
         return 1;
@@ -132,6 +137,7 @@ static int ServerPlayerGetWeapon(lua_State* L)
         return 0;
     }
 
+    if (extent->m_weapons.empty()) return 0;
     const auto& weapon = extent->m_weapons[0];
     LuaUtils::Push(L, (DataContainer*)weapon.asset);
     return 1;
@@ -170,7 +176,7 @@ static int ServerPlayerSetWeapon(lua_State* L)
 
     KYBER_LOG(Trace, "Setting weapon");
     extent->OnPlayerSelectedWeaponMessage(&message);
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSetTeam(lua_State* L)
@@ -183,7 +189,7 @@ static int ServerPlayerSetTeam(lua_State* L)
 
     int team = luaL_checkinteger(L, 2);
     player->SetTeam(team);
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSetBattlepoints(lua_State* L)
@@ -195,8 +201,8 @@ static int ServerPlayerSetBattlepoints(lua_State* L)
     }
 
     int amount = luaL_checkinteger(L, 2);
-    player->GetServerPlayerExtent4()->SetBattlepoints(amount);
-    return 1;
+    if (auto* extent = player->GetServerPlayerExtent4()) extent->SetBattlepoints(amount);
+    return 0;
 }
 
 static int ServerPlayerGiveBattlepoints(lua_State* L)
@@ -208,8 +214,8 @@ static int ServerPlayerGiveBattlepoints(lua_State* L)
     }
 
     int amount = luaL_checkinteger(L, 2);
-    player->GetServerPlayerExtent4()->AddBattlepoints(amount);
-    return 1;
+    if (auto* extent = player->GetServerPlayerExtent4()) extent->AddBattlepoints(amount);
+    return 0;
 }
 
 static int ServerPlayerSetScore(lua_State* L)
@@ -221,8 +227,8 @@ static int ServerPlayerSetScore(lua_State* L)
     }
 
     int amount = luaL_checkinteger(L, 2);
-    player->GetPersistenceServerPlayerExtent()->SetScore(amount);
-    return 1;
+    if (auto* extent = player->GetPersistenceServerPlayerExtent()) extent->SetScore(amount);
+    return 0;
 }
 
 static int ServerPlayerSetKills(lua_State* L)
@@ -234,8 +240,8 @@ static int ServerPlayerSetKills(lua_State* L)
     }
 
     int amount = luaL_checkinteger(L, 2);
-    player->GetPersistenceServerPlayerExtent()->SetKills(amount);
-    return 1;
+    if (auto* extent = player->GetPersistenceServerPlayerExtent()) extent->SetKills(amount);
+    return 0;
 }
 
 static int ServerPlayerSetAssists(lua_State* L)
@@ -247,8 +253,8 @@ static int ServerPlayerSetAssists(lua_State* L)
     }
 
     int amount = luaL_checkinteger(L, 2);
-    player->GetPersistenceServerPlayerExtent()->SetAssists(amount);
-    return 1;
+    if (auto* extent = player->GetPersistenceServerPlayerExtent()) extent->SetAssists(amount);
+    return 0;
 }
 
 static int ServerPlayerSetDeaths(lua_State* L)
@@ -260,8 +266,8 @@ static int ServerPlayerSetDeaths(lua_State* L)
     }
 
     int amount = luaL_checkinteger(L, 2);
-    player->GetPersistenceServerPlayerExtent()->SetDeaths(amount);
-    return 1;
+    if (auto* extent = player->GetPersistenceServerPlayerExtent()) extent->SetDeaths(amount);
+    return 0;
 }
 
 static int ServerPlayerSetCustomizationAsset(lua_State* L)
@@ -281,10 +287,10 @@ static int ServerPlayerSetCustomizationAsset(lua_State* L)
         return 0;
     }
 
-    player->GetServerGamePlayerExtent()->SetSelectedCustomizationAsset(container);
+    if (auto* extent = player->GetServerGamePlayerExtent()) extent->SetSelectedCustomizationAsset(container);
 
     KYBER_LOG(Info, "Set customization asset '" << assetName << "'");
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSetUnlock(lua_State* L)
@@ -312,7 +318,7 @@ static int ServerPlayerSetUnlock(lua_State* L)
 
     ServerPlayerSetUnlock(player, guid, grant);
 
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSetInvisible(lua_State* L)
@@ -335,7 +341,7 @@ static int ServerPlayerSetInvisible(lua_State* L)
     }
 
     player->GetCharacterEntity()->ForceInvisible(forceInvisible);
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSetAmmo(lua_State* L)
@@ -359,7 +365,7 @@ static int ServerPlayerSetAmmo(lua_State* L)
     }
 
     player->GetCharacterEntity()->GetCurrentWeapon()->GetWeaponFiring()->SetPrimaryAmmoMags(count);
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSetHealth(lua_State* L)
@@ -382,7 +388,7 @@ static int ServerPlayerSetHealth(lua_State* L)
     }
 
     player->GetCharacterEntity()->GetHealthComponent()->SetHealth(amount);
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSetMaxHealth(lua_State* L)
@@ -414,7 +420,7 @@ static int ServerPlayerSetMaxHealth(lua_State* L)
     {
         KYBER_LOG(Warning, "Invalid health component type: " << healthComponent->getType()->getName());
     }
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSetAbility(lua_State* L)
@@ -438,14 +444,16 @@ static int ServerPlayerSetAbility(lua_State* L)
         return 0;
     }
 
-    bool worked = player->GetWSServerPlayerAbilityExtent()->SetAbility(abilityId, true);
+    auto* abilities = player->GetWSServerPlayerAbilityExtent();
+    if (!abilities) return 0;
+    bool worked = abilities->SetAbility(abilityId, true);
 
     if (!worked)
     {
         KYBER_LOG(Warning, "Failed to set player ability for " << player->m_name << " " << abilityId);
     }
 
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerForceSendChatMessage(lua_State* L)
@@ -456,20 +464,11 @@ static int ServerPlayerForceSendChatMessage(lua_State* L)
         return 0;
     }
 
-    if (!lua_isinteger(L, 2))
-    {
-        return 0;
-    }
-    int32_t channel = luaL_checkinteger(L, 2);
-
-    if (!lua_isstring(L, 2))
-    {
-        return 0;
-    }
     const char* message = luaL_checkstring(L, 2);
-
-    player->ForceSendChatMessage((ChatChannel)channel, message);
-    return 1;
+    const auto channel = luaL_optinteger(L, 3, ChatChannel_All);
+    if (channel < ChatChannel_All || channel > ChatChannel_Admin) return luaL_argerror(L, 3, "invalid chat channel");
+    player->ForceSendChatMessage(static_cast<ChatChannel>(channel), message);
+    return 0;
 }
 
 static int ServerPlayerSetInputEnabled(lua_State* L)
@@ -484,7 +483,7 @@ static int ServerPlayerSetInputEnabled(lua_State* L)
     bool enabled = lua_toboolean(L, 3);
 
     player->SetInputEnabled(actionId, enabled);
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerSendSyncedSettings(lua_State* L)
@@ -495,7 +494,10 @@ static int ServerPlayerSendSyncedSettings(lua_State* L)
         return 0;
     }
 
-    ServerConnection* playerConnection = g_program->m_server->GetServerGameContext()->serverPeer->GetConnectionForPlayer(player);
+    auto* context = g_program->m_server->GetServerGameContext();
+    if (!context || !context->serverPeer) return 0;
+    ServerConnection* playerConnection = context->serverPeer->GetConnectionForPlayer(player);
+    if (!playerConnection) return 0;
     sendPlayerSyncedGameSettings(nullptr, playerConnection);
     return 0;
 }
@@ -515,7 +517,7 @@ static int ServerPlayerKick(lua_State* L)
     const char* kickReason = luaL_checkstring(L, 2);
     
     g_program->m_server->KickPlayer(player, kickReason);
-    return 1;
+    return 0;
 }
 
 static int ServerPlayerIndex(lua_State* L)
@@ -640,27 +642,37 @@ static int ServerPlayerIndex(lua_State* L)
     }
     else if (key == "battlepoints")
     {
-        lua_pushinteger(L, player->GetServerPlayerExtent4()->m_battlepoints);
+        auto* extent = player->GetServerPlayerExtent4();
+        if (!extent) return 0;
+        lua_pushinteger(L, extent->m_battlepoints);
         return 1;
     }
     else if (key == "score")
     {
-        lua_pushinteger(L, player->GetPersistenceServerPlayerExtent()->m_score);
+        auto* extent = player->GetPersistenceServerPlayerExtent();
+        if (!extent) return 0;
+        lua_pushinteger(L, extent->m_score);
         return 1;
     }
     else if (key == "kills")
     {
-        lua_pushinteger(L, player->GetPersistenceServerPlayerExtent()->m_kills);
+        auto* extent = player->GetPersistenceServerPlayerExtent();
+        if (!extent) return 0;
+        lua_pushinteger(L, extent->m_kills);
         return 1;
     }
     else if (key == "assists")
     {
-        lua_pushinteger(L, player->GetPersistenceServerPlayerExtent()->m_assists);
+        auto* extent = player->GetPersistenceServerPlayerExtent();
+        if (!extent) return 0;
+        lua_pushinteger(L, extent->m_assists);
         return 1;
     }
     else if (key == "deaths")
     {
-        lua_pushinteger(L, player->GetPersistenceServerPlayerExtent()->m_deaths);
+        auto* extent = player->GetPersistenceServerPlayerExtent();
+        if (!extent) return 0;
+        lua_pushinteger(L, extent->m_deaths);
         return 1;
     }
     else if (key == "characterEntity")
@@ -675,7 +687,9 @@ static int ServerPlayerIndex(lua_State* L)
     }
     else if (key == "activeKit")
     {
-        LuaUtils::Push(L, reinterpret_cast<DataContainer*>(const_cast<Asset*>(player->GetServerGamePlayerExtent()->m_activeKit)));
+        auto* extent = player->GetServerGamePlayerExtent();
+        if (!extent || !extent->m_activeKit) return 0;
+        LuaUtils::Push(L, reinterpret_cast<DataContainer*>(const_cast<Asset*>(extent->m_activeKit)));
         return 1;
     }
     else if (key == "isBot")
